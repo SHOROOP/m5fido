@@ -1333,6 +1333,26 @@ ctap::GetAssertionRequest baseGetAssertionRequest() {
   return request;
 }
 
+// Native-only fault injection: the first ECDSA attempt fails after the UI has
+// already approved, exercising the authenticator's late failure path.
+class FailOnceCrypto : public crypto::FakeCrypto {
+ public:
+  FailOnceCrypto() : failNextSign(true) {}
+
+  bool ecdsaSignP256(util::ByteSpan priv, util::ByteSpan hash32,
+                     util::Bytes& sigDer) override {
+    if (failNextSign) {
+      failNextSign = false;
+      sigDer.clear();
+      return false;
+    }
+    return crypto::FakeCrypto::ecdsaSignP256(priv, hash32, sigDer);
+  }
+
+ private:
+  bool failNextSign;
+};
+
 struct ParsedAssertion {
   util::Bytes credentialId;
   std::string credentialType;
@@ -2115,6 +2135,8 @@ void test_getassertion_multiple_accounts(void) {
   TEST_ASSERT_EQUAL_STRING("bob", ui.shownNames[1].c_str());
   TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
                         static_cast<int>(ui.lastPrompt));
+  // One account selection plus one confirmation for this first issuance.
+  TEST_ASSERT_EQUAL_INT(2, ui.calls);
   const ParsedAssertion parsedFirst = parseAssertion(first);
   TEST_ASSERT_TRUE(parsedFirst.hasNumberOfCredentials);
   TEST_ASSERT_EQUAL_UINT64(2, parsedFirst.numberOfCredentials);
@@ -2141,6 +2163,8 @@ void test_getassertion_multiple_accounts(void) {
   assertAssertionSignature(crypto, keyA, request, parsedSecond);
   TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
                         static_cast<int>(ui.lastPrompt));
+  // A second, independent confirmation was required for getNextAssertion.
+  TEST_ASSERT_EQUAL_INT(3, ui.calls);
 
   util::Bytes third;
   const ctap::Status exhausted = authenticator.getNextAssertion(third);
@@ -2247,6 +2271,116 @@ void test_getassertion_sign_count_increments(void) {
       3, parseAssertionAuthData(parseAssertion(third).authData).signCount);
 }
 
+void test_getassertion_failure_preserves_counter_and_pending(void) {
+  FailOnceCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes key = patternedBytes(32, 9, 5);
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(id);
+
+  // A late signing failure after UI approval must consume nothing and emit
+  // nothing.
+  util::Bytes failed;
+  TEST_ASSERT_EQUAL_HEX8(
+      0x02, ctap::statusCode(authenticator.getAssertion(request, failed)));
+  TEST_ASSERT_EQUAL_size_t(0, failed.size());
+
+  // No stale candidate can be issued by a following getNextAssertion.
+  util::Bytes stale;
+  TEST_ASSERT_EQUAL_HEX8(
+      0x30, ctap::statusCode(authenticator.getNextAssertion(stale)));
+  TEST_ASSERT_EQUAL_size_t(0, stale.size());
+
+  // The volatile counter survived: the next assertion still uses signCount 1.
+  util::Bytes recovered;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, recovered)));
+  const ParsedAssertion assertion = parseAssertion(recovered);
+  TEST_ASSERT_EQUAL_UINT32(
+      1, parseAssertionAuthData(assertion.authData).signCount);
+  assertAssertionSignature(crypto, key, request, assertion);
+
+  // The same must hold for a resident credential: no NVS write on failure.
+  const util::Bytes residentKey = patternedBytes(32, 9, 6);
+  const util::Bytes residentId =
+      store.makeCredentialId(spanOf(residentKey), spanOf(rpHash));
+  TEST_ASSERT_TRUE(store.save(
+      sampleCredential(residentKey, residentId, "example.com", "resident")));
+  FailOnceCrypto residentCrypto;
+  ui::FakeUi residentUi;
+  fido2::Authenticator residentAuth(residentCrypto, store, residentUi);
+  const ctap::GetAssertionRequest residentRequest = baseGetAssertionRequest();
+  util::Bytes residentFailed;
+  TEST_ASSERT_EQUAL_HEX8(
+      0x02, ctap::statusCode(
+                residentAuth.getAssertion(residentRequest, residentFailed)));
+  TEST_ASSERT_EQUAL_size_t(0, residentFailed.size());
+  TEST_ASSERT_EQUAL_HEX8(
+      0x30, ctap::statusCode(residentAuth.getNextAssertion(stale)));
+  storage::CredentialRecord unchanged;
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(residentId), unchanged));
+  TEST_ASSERT_EQUAL_UINT32(7, unchanged.signCount);
+
+  util::Bytes residentOk;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(
+          residentAuth.getAssertion(residentRequest, residentOk)));
+  TEST_ASSERT_EQUAL_UINT32(
+      8, parseAssertionAuthData(parseAssertion(residentOk).authData).signCount);
+}
+
+void test_getassertion_user_selected_reflects_selection(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes keyA = patternedBytes(32, 2, 3);
+  const util::Bytes keyB = patternedBytes(32, 2, 4);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA), spanOf(rpHash));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB), spanOf(rpHash));
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(keyA, idA, "example.com", "alice")));
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(keyB, idB, "example.com", "bob")));
+  const ctap::GetAssertionRequest request = baseGetAssertionRequest();
+
+  // Negative selection means the UI reported no choice: key 0x06 is omitted.
+  ui::FakeUi noChoiceUi;
+  noChoiceUi.selection = -1;
+  fido2::Authenticator noChoice(crypto, store, noChoiceUi);
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(noChoice.getAssertion(request, response)));
+  const ParsedAssertion noChoiceParsed = parseAssertion(response);
+  TEST_ASSERT_TRUE(noChoiceParsed.hasNumberOfCredentials);
+  TEST_ASSERT_EQUAL_UINT64(2, noChoiceParsed.numberOfCredentials);
+  TEST_ASSERT_FALSE(noChoiceParsed.hasUserSelected);
+
+  // A non-negative in-range result (including 0) is a real selection.
+  ui::FakeUi selectedUi;
+  selectedUi.selection = 0;
+  fido2::Authenticator selected(crypto, store, selectedUi);
+  util::Bytes selectedResponse;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(selected.getAssertion(request, selectedResponse)));
+  const ParsedAssertion selectedParsed = parseAssertion(selectedResponse);
+  TEST_ASSERT_TRUE(selectedParsed.hasNumberOfCredentials);
+  TEST_ASSERT_TRUE(selectedParsed.hasUserSelected);
+  TEST_ASSERT_TRUE(selectedParsed.userSelected);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -2292,5 +2426,7 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_multiple_accounts);
   RUN_TEST(test_getassertion_no_credentials);
   RUN_TEST(test_getassertion_sign_count_increments);
+  RUN_TEST(test_getassertion_failure_preserves_counter_and_pending);
+  RUN_TEST(test_getassertion_user_selected_reflects_selection);
   return UNITY_END();
 }

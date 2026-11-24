@@ -43,8 +43,8 @@ class Authenticator {
   }
 
   virtual ctap::Status reset() {
-    // Task 9 implements the real reset; keep clearing the volatile counters.
-    nonResidentCounters_.clear();
+    // Stub: a denied reset must not mutate state. Task 9's real reset() must
+    // clear nonResidentCounters_ only after a successful factory reset.
     return ctap::Status::NOT_ALLOWED;
   }
 
@@ -52,6 +52,7 @@ class Authenticator {
     canceled_ = true;
     pendingAssertions_.clear();
     pendingIndex_ = 0;
+    pendingUserSelected_ = false;
     pinUvAuthToken_.clear();
     // Non-resident sign counters deliberately survive cancel(): only a device
     // reset/restart may discard them.
@@ -74,7 +75,8 @@ class Authenticator {
     bool persisted = false;  // Stored record: signCount goes to the NVS store.
   };
 
-  // Prompts once and encodes one assertion; bumps no counters on failure.
+  // Prompts once, encodes one assertion and commits its sign counter only
+  // after every fallible step has succeeded. Any failure ends the sequence.
   ctap::Status issuePendingAssertion(size_t index, util::Bytes& response);
 
   crypto::Crypto& crypto_;
@@ -85,12 +87,14 @@ class Authenticator {
   // auth token produced by clientPIN. cancel() invalidates both.
   std::vector<PendingAssertion> pendingAssertions_;
   size_t pendingIndex_ = 0;
+  bool pendingUserSelected_ = false;  // UI actually selected one of the accounts.
   util::Bytes pinUvAuthToken_;
   bool canceled_;
 
   // Non-discoverable credentials have no NVS record, so their counters are
-  // volatile: keyed by credential ID, incremented per issued assertion, and
-  // cleared only by reset()/restart (never by cancel()).
+  // volatile: keyed by credential ID, incremented per issued assertion. They
+  // survive cancel() and are cleared only by Task 9's successful factory
+  // reset (or a device restart) — never by the reset() stub.
   std::map<std::string, uint32_t> nonResidentCounters_;
 };
 

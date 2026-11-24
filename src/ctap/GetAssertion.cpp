@@ -50,6 +50,7 @@ ctap::Status Authenticator::getAssertion(
   // CANCEL stops affecting us once a new assertion request arrives.
   pendingAssertions_.clear();
   pendingIndex_ = 0;
+  pendingUserSelected_ = false;
   canceled_ = false;
 
   if (request.clientDataHash.size() != ctap::kClientDataHashSize ||
@@ -160,10 +161,15 @@ ctap::Status Authenticator::getAssertion(
                           : pendingAssertions_[i].userName);
     }
     const int selection = ui_.selectAccount(names);
-    if (selection > 0 && static_cast<size_t>(selection) < total) {
-      std::rotate(pendingAssertions_.begin(),
-                  pendingAssertions_.begin() + selection,
-                  pendingAssertions_.end());
+    if (selection >= 0 && static_cast<size_t>(selection) < total) {
+      // Any non-negative in-range return is an actual selection (0 means the
+      // first listed account); a negative return means no choice was made.
+      pendingUserSelected_ = true;
+      if (selection > 0) {
+        std::rotate(pendingAssertions_.begin(),
+                    pendingAssertions_.begin() + selection,
+                    pendingAssertions_.end());
+      }
     }
   }
 
@@ -190,124 +196,153 @@ ctap::Status Authenticator::getNextAssertion(util::Bytes& response) {
 ctap::Status Authenticator::issuePendingAssertion(size_t index,
                                                   util::Bytes& response) {
   response.clear();
-  if (index >= pendingAssertions_.size()) {
-    return ctap::Status::NOT_ALLOWED;
-  }
-  const PendingAssertion& candidate = pendingAssertions_[index];
+  ctap::Status status = ctap::Status::NOT_ALLOWED;
+  util::Bytes encodedResponse;
 
-  // Each assertion needs its own explicit approval, including every
-  // getNextAssertion issuance. A denial ends the pending sequence.
-  const ui::UiResult confirmation =
-      ui_.confirmAuthentication(candidate.rpId, candidate.userName);
-  if (confirmation == ui::UiResult::Timeout ||
-      confirmation != ui::UiResult::Approved) {
+  // Single-exit path: every failure clears the pending sequence so no stale
+  // candidate can be reissued by a later getNextAssertion.
+  do {
+    if (index >= pendingAssertions_.size()) {
+      break;
+    }
+    status = ctap::Status::INVALID_PARAMETER;
+    const PendingAssertion& candidate = pendingAssertions_[index];
+
+    // Each assertion needs its own explicit approval, including every
+    // getNextAssertion issuance.
+    const ui::UiResult confirmation =
+        ui_.confirmAuthentication(candidate.rpId, candidate.userName);
+    if (confirmation == ui::UiResult::Timeout) {
+      status = ctap::Status::USER_ACTION_TIMEOUT;
+      break;
+    }
+    if (confirmation != ui::UiResult::Approved) {
+      status = ctap::Status::OPERATION_DENIED;
+      break;
+    }
+
+    const uint32_t nextCount = candidate.signCount == 0xFFFFFFFFu
+                                   ? candidate.signCount
+                                   : candidate.signCount + 1;
+
+    // authenticatorData: rpIdHash || flags || signCount (big-endian). No
+    // attested credential data is part of an assertion. The counter is not
+    // committed yet: all fallible work below must succeed first.
+    util::Bytes authData;
+    authData.reserve(37);
+    authData.insert(authData.end(), candidate.rpIdHash.begin(),
+                    candidate.rpIdHash.end());
+    authData.push_back(kAssertionFlagUp);
+    authData.push_back(static_cast<uint8_t>(nextCount >> 24));
+    authData.push_back(static_cast<uint8_t>(nextCount >> 16));
+    authData.push_back(static_cast<uint8_t>(nextCount >> 8));
+    authData.push_back(static_cast<uint8_t>(nextCount));
+
+    util::Bytes signedData = authData;
+    signedData.insert(signedData.end(), candidate.clientDataHash.begin(),
+                      candidate.clientDataHash.end());
+    const util::Bytes hash = crypto_.sha256(assertionSpanOf(signedData));
+    if (hash.size() != 32) {
+      break;
+    }
+    util::Bytes signature;
+    if (!crypto_.ecdsaSignP256(assertionSpanOf(candidate.privateKey),
+                               assertionSpanOf(hash), signature) ||
+        signature.empty()) {
+      break;
+    }
+
+    const bool multiple = pendingAssertions_.size() > 1;
+    const bool userSelected = multiple && pendingUserSelected_;
+    size_t fields = 3;  // credential, authData, signature
+    if (candidate.discoverable) {
+      ++fields;
+    }
+    if (multiple) {
+      ++fields;  // numberOfCredentials
+    }
+    if (userSelected) {
+      ++fields;  // userSelected
+    }
+
+    uint8_t buffer[1024];
+    Writer writer(buffer, sizeof(buffer));
+    if (!writer.beginMap(fields) || !writer.writeUint(0x01) ||
+        !writer.beginMap(2) || !writer.writeText(assertionAscii("id")) ||
+        !writer.writeBytes(assertionSpanOf(candidate.credentialId)) ||
+        !writer.writeText(assertionAscii("type")) ||
+        !writer.writeText(assertionAscii("public-key")) ||
+        !writer.writeUint(0x02) ||
+        !writer.writeBytes(assertionSpanOf(authData)) ||
+        !writer.writeUint(0x03) ||
+        !writer.writeBytes(assertionSpanOf(signature))) {
+      break;
+    }
+
+    // CTAP 2.0 key 0x04: the user entity is only available for discoverable
+    // credentials (or when a stored record supplied the user information).
+    if (candidate.discoverable) {
+      size_t userFields = 1;  // "id" is mandatory.
+      if (!candidate.userName.empty()) {
+        ++userFields;
+      }
+      if (!candidate.userDisplayName.empty()) {
+        ++userFields;
+      }
+      if (!writer.writeUint(0x04) || !writer.beginMap(userFields) ||
+          !writer.writeText(assertionAscii("id")) ||
+          !writer.writeBytes(assertionSpanOf(candidate.userId))) {
+        break;
+      }
+      if (!candidate.userName.empty() &&
+          (!writer.writeText(assertionAscii("name")) ||
+           !writer.writeText(assertionSpanOf(candidate.userName)))) {
+        break;
+      }
+      if (!candidate.userDisplayName.empty() &&
+          (!writer.writeText(assertionAscii("displayName")) ||
+           !writer.writeText(assertionSpanOf(candidate.userDisplayName)))) {
+        break;
+      }
+    }
+
+    if (multiple &&
+        (!writer.writeUint(0x05) ||
+         !writer.writeUint(pendingAssertions_.size()))) {
+      break;
+    }
+    // userSelected is emitted only when the UI reported a real selection;
+    // with no choice key 0x06 is omitted rather than asserting a falsehood.
+    if (userSelected &&
+        (!writer.writeUint(0x06) || !writer.writeBool(true))) {
+      break;
+    }
+
+    const util::ByteSpan encoded = writer.result();
+    encodedResponse.assign(encoded.data, encoded.data + encoded.size);
+
+    // Commit the counter last: a late failure must not consume a counter or
+    // write an incremented value to NVS.
+    if (candidate.persisted) {
+      if (!store_.updateSignCount(assertionSpanOf(candidate.credentialId),
+                                  nextCount)) {
+        break;
+      }
+    } else {
+      // Volatile counter for a self-contained (non-resident) credential ID.
+      nonResidentCounters_[counterKey(candidate.credentialId)] = nextCount;
+    }
+    status = ctap::Status::OK;
+  } while (false);
+
+  if (status != ctap::Status::OK) {
     pendingAssertions_.clear();
     pendingIndex_ = 0;
-    return confirmation == ui::UiResult::Timeout
-               ? ctap::Status::USER_ACTION_TIMEOUT
-               : ctap::Status::OPERATION_DENIED;
+    pendingUserSelected_ = false;
+    response.clear();
+    return status;
   }
-
-  const uint32_t nextCount = candidate.signCount == 0xFFFFFFFFu
-                                 ? candidate.signCount
-                                 : candidate.signCount + 1;
-  if (candidate.persisted) {
-    if (!store_.updateSignCount(assertionSpanOf(candidate.credentialId),
-                                nextCount)) {
-      pendingAssertions_.clear();
-      pendingIndex_ = 0;
-      return ctap::Status::INVALID_PARAMETER;
-    }
-  } else {
-    // Volatile counter for a self-contained (non-resident) credential ID.
-    nonResidentCounters_[counterKey(candidate.credentialId)] = nextCount;
-  }
-
-  // authenticatorData: rpIdHash || flags || signCount (big-endian). No
-  // attested credential data is part of an assertion.
-  util::Bytes authData;
-  authData.reserve(37);
-  authData.insert(authData.end(), candidate.rpIdHash.begin(),
-                  candidate.rpIdHash.end());
-  authData.push_back(kAssertionFlagUp);
-  authData.push_back(static_cast<uint8_t>(nextCount >> 24));
-  authData.push_back(static_cast<uint8_t>(nextCount >> 16));
-  authData.push_back(static_cast<uint8_t>(nextCount >> 8));
-  authData.push_back(static_cast<uint8_t>(nextCount));
-
-  util::Bytes signedData = authData;
-  signedData.insert(signedData.end(), candidate.clientDataHash.begin(),
-                    candidate.clientDataHash.end());
-  const util::Bytes hash = crypto_.sha256(assertionSpanOf(signedData));
-  if (hash.size() != 32) {
-    return ctap::Status::INVALID_PARAMETER;
-  }
-  util::Bytes signature;
-  if (!crypto_.ecdsaSignP256(assertionSpanOf(candidate.privateKey),
-                             assertionSpanOf(hash), signature) ||
-      signature.empty()) {
-    return ctap::Status::INVALID_PARAMETER;
-  }
-
-  const bool multiple = pendingAssertions_.size() > 1;
-  size_t fields = 3;  // credential, authData, signature
-  if (candidate.discoverable) {
-    ++fields;
-  }
-  if (multiple) {
-    fields += 2;  // numberOfCredentials, userSelected
-  }
-
-  uint8_t buffer[1024];
-  Writer writer(buffer, sizeof(buffer));
-  if (!writer.beginMap(fields) || !writer.writeUint(0x01) ||
-      !writer.beginMap(2) || !writer.writeText(assertionAscii("id")) ||
-      !writer.writeBytes(assertionSpanOf(candidate.credentialId)) ||
-      !writer.writeText(assertionAscii("type")) ||
-      !writer.writeText(assertionAscii("public-key")) ||
-      !writer.writeUint(0x02) ||
-      !writer.writeBytes(assertionSpanOf(authData)) ||
-      !writer.writeUint(0x03) ||
-      !writer.writeBytes(assertionSpanOf(signature))) {
-    return ctap::Status::INVALID_PARAMETER;
-  }
-
-  // CTAP 2.0 key 0x04: the user entity is only available for discoverable
-  // credentials (or when a stored record supplied the user information).
-  if (candidate.discoverable) {
-    size_t userFields = 1;  // "id" is mandatory.
-    if (!candidate.userName.empty()) {
-      ++userFields;
-    }
-    if (!candidate.userDisplayName.empty()) {
-      ++userFields;
-    }
-    if (!writer.writeUint(0x04) || !writer.beginMap(userFields) ||
-        !writer.writeText(assertionAscii("id")) ||
-        !writer.writeBytes(assertionSpanOf(candidate.userId))) {
-      return ctap::Status::INVALID_PARAMETER;
-    }
-    if (!candidate.userName.empty() &&
-        (!writer.writeText(assertionAscii("name")) ||
-         !writer.writeText(assertionSpanOf(candidate.userName)))) {
-      return ctap::Status::INVALID_PARAMETER;
-    }
-    if (!candidate.userDisplayName.empty() &&
-        (!writer.writeText(assertionAscii("displayName")) ||
-         !writer.writeText(assertionSpanOf(candidate.userDisplayName)))) {
-      return ctap::Status::INVALID_PARAMETER;
-    }
-  }
-
-  if (multiple &&
-      (!writer.writeUint(0x05) ||
-       !writer.writeUint(pendingAssertions_.size()) ||
-       !writer.writeUint(0x06) || !writer.writeBool(true))) {
-    return ctap::Status::INVALID_PARAMETER;
-  }
-
-  const util::ByteSpan encoded = writer.result();
-  response.assign(encoded.data, encoded.data + encoded.size);
+  response = encodedResponse;
   return ctap::Status::OK;
 }
 
