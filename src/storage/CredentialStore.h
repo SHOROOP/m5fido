@@ -62,6 +62,11 @@ class CredentialStore {
   // Returns true only for the correct PIN. A wrong PIN consumes one retry and
   // blocks PIN use after 8 failures.
   bool verifyPin(util::ByteSpan pin);
+  // CTAP protocol 1 sends LEFT(SHA-256(PIN), 16), not the raw PIN. Same
+  // retry/block/fail-closed semantics as verifyPin.
+  bool verifyPinHashPrefix(util::ByteSpan left16);
+  // True when a PIN hash blob exists in the backend, regardless of retries.
+  bool pinSet() const;
   uint8_t pinRetries() const;
   bool pinBlocked() const;
 
@@ -78,6 +83,9 @@ class CredentialStore {
   bool writeRecord(uint32_t index, const CredentialRecord& record);
   void registerPinFailure();
   void lockPinOnPersistenceFailure();
+  // Shared verification path: `prefix` compares only the first 16 bytes of the
+  // stored digest, as required by PIN/UV auth protocol 1.
+  bool verifyPinHash(util::ByteSpan suppliedHash, bool prefix);
 
   crypto::Crypto& crypto_;
   StorageBackend& backend_;

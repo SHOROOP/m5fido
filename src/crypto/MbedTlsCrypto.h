@@ -26,6 +26,11 @@ class MbedTlsCrypto : public Crypto {
   bool p256KeyPair(util::Bytes& priv, util::Bytes& pub) override;
   bool ecdhP256(util::ByteSpan priv, util::ByteSpan peerPub, util::Bytes& shared) override;
   bool ecdsaSignP256(util::ByteSpan priv, util::ByteSpan hash32, util::Bytes& sigDer) override;
+  bool aes256CbcEncrypt(util::ByteSpan key32, util::ByteSpan plaintext,
+                        util::Bytes& ciphertext) override;
+  bool aes256CbcDecrypt(util::ByteSpan key32, util::ByteSpan ciphertext,
+                        util::Bytes& plaintext) override;
+  util::Bytes hmacSha256(util::ByteSpan key, util::ByteSpan message) override;
 
  private:
   mbedtls_ctr_drbg_context ctr_drbg_;

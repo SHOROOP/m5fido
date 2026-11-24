@@ -45,6 +45,17 @@ class Crypto {
   // ECDSA on P-256 over a 32-byte SHA-256 hash. `sigDer` receives the DER
   // encoded ECDSA signature. Returns false on failure.
   virtual bool ecdsaSignP256(util::ByteSpan priv, util::ByteSpan hash32, util::Bytes& sigDer) = 0;
+
+  // CTAP PIN/UV auth protocol 1 uses AES-256-CBC with an all-zero IV and no
+  // padding: plaintext/ciphertext must be a non-empty multiple of 16 bytes.
+  virtual bool aes256CbcEncrypt(util::ByteSpan key32, util::ByteSpan plaintext,
+                                util::Bytes& ciphertext) = 0;
+  virtual bool aes256CbcDecrypt(util::ByteSpan key32, util::ByteSpan ciphertext,
+                                util::Bytes& plaintext) = 0;
+
+  // Full 32-byte HMAC-SHA-256 digest; PIN/UV auth protocol 1 truncates it to
+  // its first 16 bytes when authenticating a message.
+  virtual util::Bytes hmacSha256(util::ByteSpan key, util::ByteSpan message) = 0;
 };
 
 }  // namespace crypto

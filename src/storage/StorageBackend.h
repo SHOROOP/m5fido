@@ -14,7 +14,7 @@ class StorageBackend {
  public:
   virtual ~StorageBackend() = default;
 
-  virtual bool read(const char* key, util::Bytes& value) = 0;
+  virtual bool read(const char* key, util::Bytes& value) const = 0;
   virtual bool write(const char* key, util::ByteSpan value) = 0;
   virtual bool erase(const char* key) = 0;
   virtual bool eraseAll() = 0;
@@ -24,7 +24,7 @@ class StorageBackend {
 // persistence across process restarts.
 class MemoryStorageBackend : public StorageBackend {
  public:
-  bool read(const char* key, util::Bytes& value) override {
+  bool read(const char* key, util::Bytes& value) const override {
     if (key == nullptr) {
       return false;
     }

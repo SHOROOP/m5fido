@@ -114,7 +114,48 @@ class FakeCrypto : public Crypto {
     return true;
   }
 
+  // Reversible XOR stand-in with the same block-length contract as the
+  // zero-IV, unpadded AES-256-CBC used by PIN/UV auth protocol 1.
+  bool aes256CbcEncrypt(util::ByteSpan key32, util::ByteSpan plaintext,
+                        util::Bytes& ciphertext) override {
+    ciphertext.clear();
+    if (!validCbcInput(key32, plaintext)) {
+      return false;
+    }
+    ciphertext.resize(plaintext.size);
+    for (size_t i = 0; i < plaintext.size; ++i) {
+      ciphertext[i] = plaintext.data[i] ^ key32.data[i % key32.size];
+    }
+    return true;
+  }
+
+  bool aes256CbcDecrypt(util::ByteSpan key32, util::ByteSpan ciphertext,
+                        util::Bytes& plaintext) override {
+    plaintext.clear();
+    if (!validCbcInput(key32, ciphertext)) {
+      return false;
+    }
+    return aes256CbcEncrypt(key32, ciphertext, plaintext);
+  }
+
+  util::Bytes hmacSha256(util::ByteSpan key, util::ByteSpan message) override {
+    if (key.data == nullptr || key.size == 0) {
+      return util::Bytes{};
+    }
+    util::Bytes joined;
+    joined.insert(joined.end(), key.data, key.data + key.size);
+    if (message.data != nullptr && message.size > 0) {
+      joined.insert(joined.end(), message.data, message.data + message.size);
+    }
+    return fakeSha256(util::ByteSpan{joined.data(), joined.size()});
+  }
+
  private:
+  static bool validCbcInput(util::ByteSpan key, util::ByteSpan data) {
+    return key.data != nullptr && key.size == 32 && data.data != nullptr &&
+           data.size > 0 && data.size % 16 == 0;
+  }
+
   util::Bytes fakeSha256(util::ByteSpan input) {
     uint32_t hash = 2166136261u;
     for (size_t i = 0; i < input.size; ++i) {

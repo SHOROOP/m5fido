@@ -14,10 +14,10 @@ namespace {
 using cbor::Type;
 using cbor::Writer;
 
-// authenticatorData flags: user presence and the presence of attested
-// credential data. UV stays clear until a verified PIN/UV token is available
-// (Task 9); ED is never set by this authenticator.
+// authenticatorData flags. UV is asserted only after a valid pinUvAuthToken;
+// ED is never set by this authenticator.
 constexpr uint8_t kFlagUp = 0x01;
+constexpr uint8_t kFlagUv = 0x04;
 constexpr uint8_t kFlagAt = 0x40;
 
 // Same project-unique AAGUID announced by authenticatorGetInfo.
@@ -63,6 +63,14 @@ ctap::Status Authenticator::makeCredential(
   if (request.clientDataHash.size() != ctap::kClientDataHashSize ||
       request.rpId.empty()) {
     return ctap::Status::INVALID_PARAMETER;
+  }
+
+  bool uvVerified = false;
+  const ctap::Status uvStatus =
+      checkPinUvAuth(request.pinUvAuthParam, request.pinUvAuthProtocol,
+                     spanOf(request.clientDataHash), request.uv, uvVerified);
+  if (uvStatus != ctap::Status::OK) {
+    return uvStatus;
   }
 
   // Only ES256 is implemented. An empty list means the CTAP default (ES256);
@@ -140,10 +148,10 @@ ctap::Status Authenticator::makeCredential(
   // credIdLen || credId || COSE_Key.
   util::Bytes authData;
   authData.insert(authData.end(), rpIdHash.begin(), rpIdHash.end());
-  // Never assert UV on the wire here: request.uv is only a client request and
-  // pinUvAuthParam has not been verified. Task 9 may set the UV bit only after
-  // validating a pinUvAuthToken; until then an honest UV=0 is required.
-  const uint8_t flags = kFlagUp | kFlagAt;
+  // request.uv alone is only a client request; the UV bit is set strictly from
+  // the verified pinUvAuthToken state produced above.
+  const uint8_t flags =
+      kFlagUp | kFlagAt | (uvVerified ? kFlagUv : 0);
   authData.push_back(flags);
   authData.insert(authData.end(), 4, 0);  // New credentials start at count 0.
   authData.insert(authData.end(), kAaguid, kAaguid + sizeof(kAaguid));

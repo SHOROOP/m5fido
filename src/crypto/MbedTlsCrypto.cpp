@@ -1,5 +1,6 @@
 #include "MbedTlsCrypto.h"
 
+#include <mbedtls/cipher.h>
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/ecp.h>
 #include <mbedtls/gcm.h>
@@ -255,6 +256,121 @@ bool MbedTlsCrypto::ecdsaSignP256(util::ByteSpan priv, util::ByteSpan hash32,
   }
   mbedtls_ecdsa_free(&ctx);
   return ok;
+}
+
+// PIN/UV auth protocol 1: AES-256-CBC, all-zero IV, no padding. mbedTLS keeps
+// the IV inside the cipher context, so every operation gets a fresh context.
+bool MbedTlsCrypto::aes256CbcEncrypt(util::ByteSpan key32,
+                                     util::ByteSpan plaintext,
+                                     util::Bytes& ciphertext) {
+  ciphertext.clear();
+  if (key32.data == nullptr || key32.size != 32 || plaintext.data == nullptr ||
+      plaintext.size == 0 || plaintext.size % 16 != 0) {
+    return false;
+  }
+  const mbedtls_cipher_info_t *info =
+      mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CBC);
+  if (info == nullptr) {
+    return false;
+  }
+  unsigned char iv[16] = {0};
+  size_t produced = 0;
+  size_t finished = 0;
+  ciphertext.assign(plaintext.size, 0);
+
+  mbedtls_cipher_context_t ctx;
+  mbedtls_cipher_init(&ctx);
+  int ret = mbedtls_cipher_setup(&ctx, info);
+  if (ret == 0) {
+    ret = mbedtls_cipher_set_padding_mode(&ctx, MBEDTLS_PADDING_NONE);
+  }
+  if (ret == 0) {
+    ret = mbedtls_cipher_setkey(&ctx, key32.data, 256, MBEDTLS_ENCRYPT);
+  }
+  if (ret == 0) {
+    ret = mbedtls_cipher_set_iv(&ctx, iv, sizeof(iv));
+  }
+  if (ret == 0) {
+    ret = mbedtls_cipher_reset(&ctx);
+  }
+  if (ret == 0) {
+    ret = mbedtls_cipher_update(&ctx, plaintext.data, plaintext.size,
+                                ciphertext.data(), &produced);
+  }
+  if (ret == 0 && produced == plaintext.size) {
+    ret = mbedtls_cipher_finish(&ctx, ciphertext.data() + produced, &finished);
+  }
+  mbedtls_cipher_free(&ctx);
+
+  if (ret != 0 || produced + finished != plaintext.size) {
+    ciphertext.clear();
+    return false;
+  }
+  return true;
+}
+
+bool MbedTlsCrypto::aes256CbcDecrypt(util::ByteSpan key32,
+                                     util::ByteSpan ciphertext,
+                                     util::Bytes& plaintext) {
+  plaintext.clear();
+  if (key32.data == nullptr || key32.size != 32 || ciphertext.data == nullptr ||
+      ciphertext.size == 0 || ciphertext.size % 16 != 0) {
+    return false;
+  }
+  const mbedtls_cipher_info_t *info =
+      mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CBC);
+  if (info == nullptr) {
+    return false;
+  }
+  unsigned char iv[16] = {0};
+  size_t produced = 0;
+  size_t finished = 0;
+  plaintext.assign(ciphertext.size, 0);
+
+  mbedtls_cipher_context_t ctx;
+  mbedtls_cipher_init(&ctx);
+  int ret = mbedtls_cipher_setup(&ctx, info);
+  if (ret == 0) {
+    ret = mbedtls_cipher_set_padding_mode(&ctx, MBEDTLS_PADDING_NONE);
+  }
+  if (ret == 0) {
+    ret = mbedtls_cipher_setkey(&ctx, key32.data, 256, MBEDTLS_DECRYPT);
+  }
+  if (ret == 0) {
+    ret = mbedtls_cipher_set_iv(&ctx, iv, sizeof(iv));
+  }
+  if (ret == 0) {
+    ret = mbedtls_cipher_reset(&ctx);
+  }
+  if (ret == 0) {
+    ret = mbedtls_cipher_update(&ctx, ciphertext.data, ciphertext.size,
+                                plaintext.data(), &produced);
+  }
+  if (ret == 0 && produced == ciphertext.size) {
+    ret = mbedtls_cipher_finish(&ctx, plaintext.data() + produced, &finished);
+  }
+  mbedtls_cipher_free(&ctx);
+
+  if (ret != 0 || produced + finished != ciphertext.size) {
+    plaintext.clear();
+    return false;
+  }
+  return true;
+}
+
+util::Bytes MbedTlsCrypto::hmacSha256(util::ByteSpan key,
+                                      util::ByteSpan message) {
+  const mbedtls_md_info_t *md_info =
+      mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  if (md_info == nullptr || key.data == nullptr || key.size == 0) {
+    return util::Bytes{};
+  }
+  util::Bytes digest(32, 0);
+  if (mbedtls_md_hmac(md_info, key.data, key.size, message.data, message.size,
+                      digest.data()) != 0) {
+    return util::Bytes{};
+  }
+  return digest;
 }
 
 }  // namespace crypto

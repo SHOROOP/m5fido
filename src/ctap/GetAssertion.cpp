@@ -16,10 +16,10 @@ namespace {
 
 using cbor::Writer;
 
-// Assertion authenticatorData carries user presence only. UV is not asserted
-// until Task 9 validates a PIN/UV token, and AT never appears outside an
-// attestation object.
+// Assertion authenticatorData carries user presence and, when a valid PIN/UV
+// token was supplied, user verification. AT never appears in an assertion.
 constexpr uint8_t kAssertionFlagUp = 0x01;
+constexpr uint8_t kAssertionFlagUv = 0x04;
 
 util::ByteSpan assertionSpanOf(const util::Bytes& bytes) {
   return util::ByteSpan(bytes.data(), bytes.size());
@@ -46,17 +46,27 @@ ctap::Status Authenticator::getAssertion(
     const ctap::GetAssertionRequest& request, util::Bytes& response) {
   response.clear();
 
-  // Every new command starts a fresh getNextAssertion sequence. A previous
-  // CANCEL stops affecting us once a new assertion request arrives.
-  pendingAssertions_.clear();
-  pendingIndex_ = 0;
-  pendingUserSelected_ = false;
-  canceled_ = false;
-
   if (request.clientDataHash.size() != ctap::kClientDataHashSize ||
       request.rpId.empty()) {
     return ctap::Status::INVALID_PARAMETER;
   }
+
+  bool uvVerified = false;
+  const ctap::Status uvStatus =
+      checkPinUvAuth(request.pinUvAuthParam, request.pinUvAuthProtocol,
+                     assertionSpanOf(request.clientDataHash), request.uv,
+                     uvVerified);
+  if (uvStatus != ctap::Status::OK) {
+    return uvStatus;
+  }
+
+  // Every new command starts a fresh getNextAssertion sequence. A previous
+  // CANCEL stops affecting us once a new assertion request arrives.
+  pinUvVerified_ = uvVerified;
+  pendingAssertions_.clear();
+  pendingIndex_ = 0;
+  pendingUserSelected_ = false;
+  canceled_ = false;
 
   const util::Bytes rpIdHash = crypto_.sha256(assertionSpanOf(request.rpId));
   if (rpIdHash.size() != 32) {
@@ -232,7 +242,8 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
     authData.reserve(37);
     authData.insert(authData.end(), candidate.rpIdHash.begin(),
                     candidate.rpIdHash.end());
-    authData.push_back(kAssertionFlagUp);
+    authData.push_back(kAssertionFlagUp |
+                       (pinUvVerified_ ? kAssertionFlagUv : 0));
     authData.push_back(static_cast<uint8_t>(nextCount >> 24));
     authData.push_back(static_cast<uint8_t>(nextCount >> 16));
     authData.push_back(static_cast<uint8_t>(nextCount >> 8));

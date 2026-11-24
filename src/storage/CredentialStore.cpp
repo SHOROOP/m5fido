@@ -507,7 +507,25 @@ void CredentialStore::registerPinFailure() {
 }
 
 bool CredentialStore::verifyPin(util::ByteSpan pin) {
-  if (!ensureSecret() || pin.data == nullptr || pin.size == 0 || pinBlocked_) {
+  if (pin.data == nullptr || pin.size == 0) {
+    return false;
+  }
+  const util::Bytes suppliedHash = crypto_.sha256(pin);
+  if (suppliedHash.size() != 32) {
+    return false;
+  }
+  return verifyPinHash(spanOf(suppliedHash), false);
+}
+
+bool CredentialStore::verifyPinHashPrefix(util::ByteSpan left16) {
+  if (left16.data == nullptr || left16.size != 16) {
+    return false;
+  }
+  return verifyPinHash(left16, true);
+}
+
+bool CredentialStore::verifyPinHash(util::ByteSpan suppliedHash, bool prefix) {
+  if (!ensureSecret() || pinBlocked_ || suppliedHash.data == nullptr) {
     return false;
   }
   util::Bytes blob;
@@ -525,12 +543,14 @@ bool CredentialStore::verifyPin(util::ByteSpan pin) {
   const util::ByteSpan aad(kPinAad, sizeof(kPinAad));
   util::Bytes storedHash;
   if (!crypto_.aesGcmDecrypt(spanOf(deviceSecret_), spanOf(iv), aad,
-                             spanOf(sealed), storedHash)) {
+                             spanOf(sealed), storedHash) ||
+      storedHash.size() != 32) {
     registerPinFailure();
     return false;
   }
-  const util::Bytes suppliedHash = crypto_.sha256(pin);
-  if (!constantTimeEqual(spanOf(storedHash), spanOf(suppliedHash))) {
+  const util::ByteSpan expected =
+      prefix ? util::ByteSpan(storedHash.data(), 16) : spanOf(storedHash);
+  if (!constantTimeEqual(expected, suppliedHash)) {
     registerPinFailure();
     return false;
   }
@@ -540,6 +560,11 @@ bool CredentialStore::verifyPin(util::ByteSpan pin) {
     return false;
   }
   return true;
+}
+
+bool CredentialStore::pinSet() const {
+  util::Bytes blob;
+  return backend_.read(kPinKey, blob) && !blob.empty();
 }
 
 uint8_t CredentialStore::pinRetries() const { return pinRetries_; }
