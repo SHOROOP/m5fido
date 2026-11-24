@@ -1466,7 +1466,9 @@ void test_makecredential_resident(void) {
   assertSameBytes(crypto.sha256(textSpan("example.com")), data.rpIdHash);
   TEST_ASSERT_TRUE((data.flags & 0x40) != 0);  // AT: attested credential data.
   TEST_ASSERT_TRUE((data.flags & 0x01) != 0);  // UP.
-  TEST_ASSERT_TRUE((data.flags & 0x04) != 0);  // UV.
+  // request.uv=true is unverified: UV must stay clear until Task 9 validates
+  // a PIN/UV token. Asserting UV here would be a false security claim.
+  TEST_ASSERT_EQUAL_UINT8(0, data.flags & 0x04);
   TEST_ASSERT_EQUAL_UINT32(0, data.signCount);
   TEST_ASSERT_EQUAL_UINT8_ARRAY(kExpectedAaguid, data.aaguid.data(), 16);
   TEST_ASSERT_EQUAL_size_t(14 + 32 + 8 + 16, data.credentialId.size());
@@ -1494,6 +1496,32 @@ void test_makecredential_resident(void) {
   TEST_ASSERT_EQUAL_STRING("alice", records[0].userName.c_str());
   TEST_ASSERT_EQUAL_STRING("Alice", records[0].userDisplayName.c_str());
   assertSameBytes(request.userId, records[0].userId);
+}
+
+void test_makecredential_uv_bit_stays_clear_without_verification(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  // The client asks for UV and supplies a pinUvAuthParam, but Task 9 has not
+  // verified any PIN token yet: the authenticator must not assert UV.
+  ctap::MakeCredentialRequest request = baseMakeCredentialRequest();
+  request.uv = true;
+  request.pinUvAuthParam = util::Bytes{0x01, 0x02, 0x03, 0x04};
+  request.pinUvAuthProtocol = 1;
+
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.makeCredential(request, response)));
+  const ParsedAttestation att = parseAttestation(response);
+  const ParsedAuthData data = parseAuthData(att.authData);
+  TEST_ASSERT_TRUE((data.flags & 0x01) != 0);  // UP after UI approval.
+  TEST_ASSERT_TRUE((data.flags & 0x40) != 0);  // AT.
+  TEST_ASSERT_EQUAL_UINT8(0, data.flags & 0x04);  // UV stays clear.
 }
 
 void test_makecredential_nonresident(void) {
@@ -1666,21 +1694,22 @@ void test_makecredential_rejected_by_user(void) {
 
   ui.pushResult(ui::UiResult::Rejected);
   util::Bytes response;
-  TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::OPERATION_DENIED),
-      static_cast<int>(authenticator.makeCredential(request, response)));
+  const ctap::Status rejected =
+      authenticator.makeCredential(request, response);
+  // Assert the on-wire value, not the enum: comparing the enum to itself
+  // would not catch a wrong status code assignment in Types.h.
+  TEST_ASSERT_EQUAL_HEX8(0x27, ctap::statusCode(rejected));
   TEST_ASSERT_EQUAL_size_t(0, response.size());
   TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Registration),
                         static_cast<int>(ui.lastPrompt));
   assertNoCredentials(store);
 
-  // The 30 s confirmation limit surfaces as USER_ACTION_TIMEOUT.
+  // The 30 s confirmation limit surfaces as CTAP2_ERR_USER_ACTION_TIMEOUT.
   ui.pushResult(ui::UiResult::Timeout);
   util::Bytes timeoutResponse;
-  TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::USER_ACTION_TIMEOUT),
-      static_cast<int>(
-          authenticator.makeCredential(request, timeoutResponse)));
+  const ctap::Status timedOut =
+      authenticator.makeCredential(request, timeoutResponse);
+  TEST_ASSERT_EQUAL_HEX8(0x2F, ctap::statusCode(timedOut));
   TEST_ASSERT_EQUAL_size_t(0, timeoutResponse.size());
   assertNoCredentials(store);
 }
@@ -1756,6 +1785,7 @@ int main(int, char **) {
   RUN_TEST(test_dispatch_rejects_malformed_algorithms);
   RUN_TEST(test_dispatch_rejects_deep_key_agreement);
   RUN_TEST(test_makecredential_resident);
+  RUN_TEST(test_makecredential_uv_bit_stays_clear_without_verification);
   RUN_TEST(test_makecredential_nonresident);
   RUN_TEST(test_makecredential_exclude_list);
   RUN_TEST(test_makecredential_unsupported_alg);

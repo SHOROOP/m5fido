@@ -14,10 +14,10 @@ namespace {
 using cbor::Type;
 using cbor::Writer;
 
-// authenticatorData flags: user presence, user verification and the presence
-// of attested credential data. ED is never set by this authenticator.
+// authenticatorData flags: user presence and the presence of attested
+// credential data. UV stays clear until a verified PIN/UV token is available
+// (Task 9); ED is never set by this authenticator.
 constexpr uint8_t kFlagUp = 0x01;
-constexpr uint8_t kFlagUv = 0x04;
 constexpr uint8_t kFlagAt = 0x40;
 
 // Same project-unique AAGUID announced by authenticatorGetInfo.
@@ -140,10 +140,10 @@ ctap::Status Authenticator::makeCredential(
   // credIdLen || credId || COSE_Key.
   util::Bytes authData;
   authData.insert(authData.end(), rpIdHash.begin(), rpIdHash.end());
-  uint8_t flags = kFlagUp | kFlagAt;
-  if (request.uv) {
-    flags |= kFlagUv;
-  }
+  // Never assert UV on the wire here: request.uv is only a client request and
+  // pinUvAuthParam has not been verified. Task 9 may set the UV bit only after
+  // validating a pinUvAuthToken; until then an honest UV=0 is required.
+  const uint8_t flags = kFlagUp | kFlagAt;
   authData.push_back(flags);
   authData.insert(authData.end(), 4, 0);  // New credentials start at count 0.
   authData.insert(authData.end(), kAaguid, kAaguid + sizeof(kAaguid));

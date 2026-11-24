@@ -30,7 +30,7 @@ enum class Status : uint8_t {
   PIN_AUTH_INVALID = 0x33,
   PIN_NOT_SET = 0x35,
   PIN_REQUIRED = 0x36,
-  OPERATION_DENIED = 0x37,
+  OPERATION_DENIED = 0x27,
   UP_REQUIRED = 0x3B,
 };
 
