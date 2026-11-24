@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "../src/ble/FidoFraming.cpp"
 #include "../src/cbor/Cbor.cpp"
 
 namespace {
@@ -317,6 +318,230 @@ void test_cbor_bool_and_null(void) {
   TEST_ASSERT_TRUE(reader.done());
 }
 
+namespace {
+
+// Returns the next `frameSize`-sized slice of the concatenated frame buffer.
+util::ByteSpan nextFrame(const util::Bytes& frames, size_t& offset,
+                         size_t frameSize) {
+  const size_t remaining = frames.size() - offset;
+  const size_t length = remaining < frameSize ? remaining : frameSize;
+  util::ByteSpan frame(frames.data() + offset, length);
+  offset += length;
+  return frame;
+}
+
+// Feeds the concatenated splitFrame() output to an assembler, one frame at a
+// time. Returns true only when the whole message was assembled.
+bool assembleFrames(const util::Bytes& frames, size_t frameSize,
+                    fido_ble::FrameAssembler& assembler) {
+  if (frames.empty()) {
+    return false;
+  }
+  size_t offset = 0;
+  if (!assembler.init(nextFrame(frames, offset, frameSize))) {
+    return false;
+  }
+  while (!assembler.complete()) {
+    if (offset >= frames.size()) {
+      return false;
+    }
+    if (!assembler.append(nextFrame(frames, offset, frameSize))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+util::Bytes patternedBytes(size_t size, size_t step, size_t seed) {
+  util::Bytes bytes(size);
+  for (size_t i = 0; i < size; ++i) {
+    bytes[i] = static_cast<uint8_t>((i * step + seed) & 0xFF);
+  }
+  return bytes;
+}
+
+void assertSameBytes(const util::Bytes& expected, const util::Bytes& actual) {
+  TEST_ASSERT_EQUAL_size_t(expected.size(), actual.size());
+  if (!expected.empty()) {
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(expected.data(), actual.data(),
+                                  expected.size());
+  }
+}
+
+}  // namespace
+
+void test_frame_single_init(void) {
+  TEST_ASSERT_EQUAL_UINT8(0x81, fido_ble::CMD_PING);
+  TEST_ASSERT_EQUAL_UINT8(0x82, fido_ble::CMD_KEEPALIVE);
+  TEST_ASSERT_EQUAL_UINT8(0x83, fido_ble::CMD_MSG);
+  TEST_ASSERT_EQUAL_UINT8(0xBE, fido_ble::CMD_CANCEL);
+  TEST_ASSERT_EQUAL_UINT8(0xBF, fido_ble::CMD_ERROR);
+  TEST_ASSERT_EQUAL_size_t(512, fido_ble::CONTROL_POINT_LENGTH);
+  TEST_ASSERT_EQUAL_size_t(4096, fido_ble::MAX_MESSAGE_SIZE);
+
+  const util::Bytes payload = {0x01, 0x02, 0x03};
+  util::Bytes frame;
+  frame.push_back(static_cast<uint8_t>(0x80 | fido_ble::CMD_MSG));
+  frame.push_back(0x00);  // Declared length: 3 bytes, big-endian.
+  frame.push_back(0x03);
+  frame.insert(frame.end(), payload.begin(), payload.end());
+
+  fido_ble::FrameAssembler assembler;
+  TEST_ASSERT_FALSE(assembler.complete());
+  TEST_ASSERT_TRUE(assembler.init(spanOf(frame)));
+  TEST_ASSERT_TRUE(assembler.complete());
+  TEST_ASSERT_EQUAL_UINT8(fido_ble::CMD_MSG, assembler.cmd());
+  assertSameBytes(payload, assembler.payload());
+}
+
+void test_frame_multi_fragment(void) {
+  const util::Bytes payload = patternedBytes(700, 7, 1);
+  const size_t frameSize = 20;
+  const util::Bytes frames =
+      fido_ble::splitFrame(fido_ble::CMD_MSG, spanOf(payload), frameSize);
+
+  // Init frame: 3-byte header + 17 payload bytes; then 19-byte continuations
+  // (35 full frames plus a final 18-byte one).
+  TEST_ASSERT_EQUAL_size_t(20 + 35 * 20 + 19, frames.size());
+
+  fido_ble::FrameAssembler assembler;
+  TEST_ASSERT_TRUE(assembleFrames(frames, frameSize, assembler));
+  TEST_ASSERT_TRUE(assembler.complete());
+  TEST_ASSERT_EQUAL_UINT8(fido_ble::CMD_MSG, assembler.cmd());
+  assertSameBytes(payload, assembler.payload());
+}
+
+void test_frame_seq_wrap(void) {
+  // A continuation sequence must reach 0x7f and wrap to 0x00, which needs more
+  // than 128 continuation frames (one payload byte per frame is the minimum).
+  const size_t frameSize = 16;
+  const util::Bytes payload = patternedBytes(2000, 3, 0);
+  const util::Bytes frames =
+      fido_ble::splitFrame(fido_ble::CMD_MSG, spanOf(payload), frameSize);
+
+  // 13 init payload bytes, then 133 continuations: 132 full 16-byte frames
+  // plus a final 8-byte frame carrying the last 7 payload bytes.
+  TEST_ASSERT_EQUAL_size_t(frameSize + 132 * frameSize + 8, frames.size());
+  TEST_ASSERT_EQUAL_UINT8(0x7F, frames[frameSize + 127 * frameSize]);
+  TEST_ASSERT_EQUAL_UINT8(0x00, frames[frameSize + 128 * frameSize]);
+  TEST_ASSERT_EQUAL_UINT8(0x01, frames[frameSize + 129 * frameSize]);
+
+  fido_ble::FrameAssembler assembler;
+  TEST_ASSERT_TRUE(assembleFrames(frames, frameSize, assembler));
+  TEST_ASSERT_TRUE(assembler.complete());
+  assertSameBytes(payload, assembler.payload());
+}
+
+void test_frame_reject_oversize(void) {
+  fido_ble::FrameAssembler assembler;
+
+  // Declared length MAX_MESSAGE_SIZE + 1 (4097 = 0x1001) exceeds the default.
+  const util::Bytes oneTooBig = {0x83, 0x10, 0x01};
+  TEST_ASSERT_FALSE(assembler.init(spanOf(oneTooBig)));
+  TEST_ASSERT_FALSE(assembler.complete());
+
+  // The largest representable 16-bit length is rejected as well.
+  const util::Bytes maxLength = {0x83, 0xFF, 0xFF};
+  TEST_ASSERT_FALSE(assembler.init(spanOf(maxLength)));
+
+  // A frame larger than the 512-byte control point is rejected.
+  util::Bytes bigFrame(fido_ble::CONTROL_POINT_LENGTH + 1, 0x00);
+  bigFrame[0] = 0x83;
+  bigFrame[1] = 0x00;
+  bigFrame[2] = 0x01;
+  TEST_ASSERT_FALSE(assembler.init(spanOf(bigFrame)));
+
+  // The maximum message size itself is accepted (partial, not complete yet).
+  const util::Bytes exactMax = {0x83, 0x10, 0x00};  // 4096
+  TEST_ASSERT_TRUE(assembler.init(spanOf(exactMax)));
+  TEST_ASSERT_FALSE(assembler.complete());
+  TEST_ASSERT_EQUAL_size_t(0, assembler.payload().size());
+
+  // Custom limits are honoured.
+  fido_ble::FrameAssembler small(8);
+  const util::Bytes nine = {0x83, 0x00, 0x09};
+  TEST_ASSERT_FALSE(small.init(spanOf(nine)));
+  const util::Bytes eight = {0x83, 0x00, 0x08};
+  TEST_ASSERT_TRUE(small.init(spanOf(eight)));
+  TEST_ASSERT_FALSE(small.complete());
+}
+
+void test_frame_reject_bad_continuation(void) {
+  fido_ble::FrameAssembler assembler;
+  const util::Bytes continuation = {0x00, 0xAA, 0xBB};
+
+  // Nothing to continue before init().
+  TEST_ASSERT_FALSE(assembler.append(spanOf(continuation)));
+
+  // init declares 10 bytes but only 3 arrive.
+  const util::Bytes init = {0x83, 0x00, 0x0A, 0x01, 0x02, 0x03};
+  TEST_ASSERT_TRUE(assembler.init(spanOf(init)));
+  TEST_ASSERT_FALSE(assembler.complete());
+  TEST_ASSERT_EQUAL_size_t(3, assembler.payload().size());
+
+  // A wrong sequence number is rejected and does not corrupt the message.
+  const util::Bytes wrongSeq = {0x05, 0xAA};
+  TEST_ASSERT_FALSE(assembler.append(spanOf(wrongSeq)));
+  TEST_ASSERT_EQUAL_size_t(3, assembler.payload().size());
+
+  // The expected sequence number is accepted.
+  TEST_ASSERT_TRUE(assembler.append(spanOf(continuation)));
+  TEST_ASSERT_EQUAL_size_t(5, assembler.payload().size());
+
+  // Remaining 5 bytes arrive with seq 1.
+  const util::Bytes rest = {0x01, 0x04, 0x05, 0x06, 0x07, 0x08};
+  TEST_ASSERT_TRUE(assembler.append(spanOf(rest)));
+  TEST_ASSERT_TRUE(assembler.complete());
+  TEST_ASSERT_EQUAL_size_t(10, assembler.payload().size());
+  TEST_ASSERT_EQUAL_UINT8(0x08, assembler.payload()[9]);
+
+  // A continuation after completion is rejected.
+  TEST_ASSERT_FALSE(assembler.append(spanOf(continuation)));
+
+  // reset() clears the assembled state and allows a fresh message.
+  assembler.reset();
+  TEST_ASSERT_FALSE(assembler.complete());
+  TEST_ASSERT_FALSE(assembler.append(spanOf(continuation)));
+  TEST_ASSERT_TRUE(assembler.init(spanOf(init)));
+}
+
+void test_frame_split_roundtrip(void) {
+  const size_t sizes[] = {0, 1, 3, 19, 20, 511, 512, 513, 4096};
+  const uint8_t cmds[] = {fido_ble::CMD_MSG, fido_ble::CMD_CANCEL};
+  const size_t frameSize = 20;
+
+  for (size_t c = 0; c < sizeof(cmds) / sizeof(cmds[0]); ++c) {
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); ++s) {
+      const util::Bytes payload = patternedBytes(sizes[s], 13, 5);
+      const util::Bytes frames =
+          fido_ble::splitFrame(cmds[c], spanOf(payload), frameSize);
+
+      fido_ble::FrameAssembler assembler;
+      TEST_ASSERT_TRUE(assembleFrames(frames, frameSize, assembler));
+      TEST_ASSERT_TRUE(assembler.complete());
+      TEST_ASSERT_EQUAL_UINT8(cmds[c], assembler.cmd());
+      assertSameBytes(payload, assembler.payload());
+    }
+  }
+
+  // A frame size too small to carry even one payload byte yields no frames.
+  const util::Bytes three = {0x01, 0x02, 0x03};
+  TEST_ASSERT_EQUAL_size_t(
+      0, fido_ble::splitFrame(fido_ble::CMD_MSG, spanOf(three), 3).size());
+  TEST_ASSERT_EQUAL_size_t(
+      0, fido_ble::splitFrame(fido_ble::CMD_MSG, spanOf(three), 2).size());
+
+  // Splitting never produces frames the assembler would reject.
+  const util::Bytes tooLarge(fido_ble::MAX_MESSAGE_SIZE + 1, 0x00);
+  TEST_ASSERT_EQUAL_size_t(
+      0, fido_ble::splitFrame(fido_ble::CMD_MSG, spanOf(tooLarge), frameSize)
+             .size());
+  TEST_ASSERT_EQUAL_size_t(
+      0, fido_ble::splitFrame(fido_ble::CMD_MSG, spanOf(three),
+                              fido_ble::CONTROL_POINT_LENGTH + 1)
+             .size());
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -327,5 +552,11 @@ int main(int, char **) {
   RUN_TEST(test_cbor_rejects_malformed);
   RUN_TEST(test_cbor_writer_overflow);
   RUN_TEST(test_cbor_bool_and_null);
+  RUN_TEST(test_frame_single_init);
+  RUN_TEST(test_frame_multi_fragment);
+  RUN_TEST(test_frame_seq_wrap);
+  RUN_TEST(test_frame_reject_oversize);
+  RUN_TEST(test_frame_reject_bad_continuation);
+  RUN_TEST(test_frame_split_roundtrip);
   return UNITY_END();
 }
