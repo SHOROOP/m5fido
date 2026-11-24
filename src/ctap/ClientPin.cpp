@@ -200,7 +200,11 @@ ctap::Status cpEncodeResponse(uint8_t key, util::ByteSpan value,
 ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
                                       util::Bytes& response) {
   response.clear();
-  if (request.pinUvAuthProtocol != 0 && request.pinUvAuthProtocol != 1) {
+  // pinUvAuthProtocol (key 0x01) is optional in CTAP 2.0: an omitted value is
+  // parsed as 0 and must be treated as protocol 1 for every subcommand.
+  const uint8_t protocol =
+      request.pinUvAuthProtocol == 0 ? 1 : request.pinUvAuthProtocol;
+  if (protocol != 1) {
     return ctap::Status::INVALID_PARAMETER;
   }
 
@@ -239,12 +243,8 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
     }
     case 0x03:    // setPIN
     case 0x04:    // changePIN
-    case 0x05: {  // getPINToken
-      if (request.pinUvAuthProtocol != 1) {
-        return ctap::Status::INVALID_PARAMETER;
-      }
-      break;
-    }
+    case 0x05:    // getPINToken
+      break;      // All subcommands use the normalized protocol above.
     default:
       return ctap::Status::INVALID_PARAMETER;
   }

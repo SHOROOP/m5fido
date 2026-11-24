@@ -2589,6 +2589,51 @@ util::Bytes pinParams(uint8_t subCommand, const util::Bytes* cose = nullptr,
   return params;
 }
 
+// Same parameters, but with optional key 0x01 absent (the CTAP 2.0 default).
+util::Bytes pinParamsWithoutProtocol(uint8_t subCommand,
+                                     const util::Bytes* cose = nullptr,
+                                     const util::Bytes* authParam = nullptr,
+                                     const util::Bytes* newPinEnc = nullptr,
+                                     const util::Bytes* pinHashEnc = nullptr) {
+  size_t fields = 1;
+  if (cose != nullptr) {
+    ++fields;
+  }
+  if (authParam != nullptr) {
+    ++fields;
+  }
+  if (newPinEnc != nullptr) {
+    ++fields;
+  }
+  if (pinHashEnc != nullptr) {
+    ++fields;
+  }
+  TEST_ASSERT_TRUE(fields <= 5);
+  util::Bytes params;
+  params.push_back(static_cast<uint8_t>(0xA0 + fields));
+  params.insert(params.end(), {0x02, subCommand});
+  if (cose != nullptr) {
+    params.push_back(0x03);
+    params.insert(params.end(), cose->begin(), cose->end());
+  }
+  if (authParam != nullptr) {
+    TEST_ASSERT_EQUAL_size_t(16, authParam->size());
+    params.insert(params.end(), {0x04, 0x50});
+    params.insert(params.end(), authParam->begin(), authParam->end());
+  }
+  if (newPinEnc != nullptr) {
+    TEST_ASSERT_EQUAL_size_t(64, newPinEnc->size());
+    params.insert(params.end(), {0x05, 0x58, 0x40});
+    params.insert(params.end(), newPinEnc->begin(), newPinEnc->end());
+  }
+  if (pinHashEnc != nullptr) {
+    TEST_ASSERT_EQUAL_size_t(16, pinHashEnc->size());
+    params.insert(params.end(), {0x06, 0x50});
+    params.insert(params.end(), pinHashEnc->begin(), pinHashEnc->end());
+  }
+  return params;
+}
+
 ctap::Status sendClientPin(fido2::Authenticator& authenticator,
                            const util::Bytes& params, util::Bytes& response) {
   const util::Bytes request = requestWithCommand(0x06, params);
@@ -3181,6 +3226,112 @@ void test_reset_denied_keeps_state(void) {
   TEST_ASSERT_EQUAL_size_t(16, token.size());
 }
 
+void test_clientpin_protocol_omitted_defaults_to_1(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  const PlatformKey key = makePlatformKey(crypto);
+
+  // Key 0x01 is optional: getKeyAgreement and setPIN must behave exactly as
+  // with an explicit protocol 1.
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(sendClientPin(
+          authenticator, pinParamsWithoutProtocol(0x02), response)));
+  const util::Bytes shared =
+      sharedSecret(crypto, key.priv, parseKeyAgreement(response));
+
+  const util::Bytes newPinEnc =
+      encryptedBlock(crypto, spanOf(shared), spanOf(paddedPin("1234")));
+  const util::Bytes param =
+      authenticate(crypto, spanOf(shared), spanOf(newPinEnc));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(sendClientPin(
+          authenticator,
+          pinParamsWithoutProtocol(0x03, &key.cose, &param, &newPinEnc, nullptr),
+          response)));
+  TEST_ASSERT_TRUE(store.verifyPin(textSpan("1234")));
+
+  // getPINToken without key 0x01 must also succeed and return a token.
+  const util::Bytes pinHashEnc = encryptedBlock(
+      crypto, spanOf(shared), spanOf(pinHashPrefix(crypto, "1234")));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(sendClientPin(
+          authenticator,
+          pinParamsWithoutProtocol(0x05, &key.cose, nullptr, nullptr,
+                                   &pinHashEnc),
+          response)));
+  util::Bytes encryptedToken;
+  TEST_ASSERT_TRUE(findBytesValue(response, 0x02, encryptedToken));
+  util::Bytes token;
+  TEST_ASSERT_TRUE(
+      crypto.aes256CbcDecrypt(spanOf(shared), spanOf(encryptedToken), token));
+  TEST_ASSERT_EQUAL_size_t(16, token.size());
+}
+
+void test_getassertion_failed_reauth_clears_pending(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  const PlatformKey key = makePlatformKey(crypto);
+  setPinViaClientPin(crypto, authenticator, key, "1234");
+  const util::Bytes token =
+      tokenViaClientPin(crypto, authenticator, key, "1234");
+
+  // Two discoverable credentials for one RP leave a pending sequence after
+  // the first assertion is issued.
+  for (int i = 0; i < 2; ++i) {
+    ctap::MakeCredentialRequest create = baseMakeCredentialRequest();
+    create.rk = true;
+    create.userName = (i == 0) ? "alice" : "bob";
+    create.userId = util::Bytes{static_cast<uint8_t>(0x40 + i)};
+    create.pinUvAuthProtocol = 1;
+    create.pinUvAuthParam =
+        authenticate(crypto, spanOf(token), spanOf(create.clientDataHash));
+    util::Bytes response;
+    TEST_ASSERT_EQUAL_INT(
+        static_cast<int>(ctap::Status::OK),
+        static_cast<int>(authenticator.makeCredential(create, response)));
+  }
+
+  ctap::GetAssertionRequest request;
+  request.rpId = "example.com";
+  request.clientDataHash.assign(32, 0x5A);
+  request.pinUvAuthProtocol = 1;
+  request.pinUvAuthParam =
+      authenticate(crypto, spanOf(token), spanOf(request.clientDataHash));
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  const ParsedAssertion first = parseAssertion(response);
+  TEST_ASSERT_TRUE(first.hasNumberOfCredentials);
+  TEST_ASSERT_EQUAL_UINT64(2, first.numberOfCredentials);
+
+  // A failed re-authentication must discard the stale sequence.
+  request.pinUvAuthParam[0] ^= 0x01;
+  response.clear();
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::PIN_AUTH_INVALID),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+
+  util::Bytes next;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::NOT_ALLOWED),
+      static_cast<int>(authenticator.getNextAssertion(next)));
+  TEST_ASSERT_EQUAL_size_t(0, next.size());
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -3240,5 +3391,7 @@ int main(int, char **) {
   RUN_TEST(test_makecredential_uv_with_verified_token);
   RUN_TEST(test_getassertion_uv_with_verified_token);
   RUN_TEST(test_reset_denied_keeps_state);
+  RUN_TEST(test_clientpin_protocol_omitted_defaults_to_1);
+  RUN_TEST(test_getassertion_failed_reauth_clears_pending);
   return UNITY_END();
 }

@@ -46,6 +46,16 @@ ctap::Status Authenticator::getAssertion(
     const ctap::GetAssertionRequest& request, util::Bytes& response) {
   response.clear();
 
+  // A new command discards the previous pending sequence before any validation
+  // can fail. Otherwise a rejected re-auth could leave stale assertions that a
+  // later getNextAssertion would still emit with the old (verified) UV state.
+  // Only volatile sequence state is cleared: credentials and counters survive.
+  pendingAssertions_.clear();
+  pendingIndex_ = 0;
+  pendingUserSelected_ = false;
+  pinUvVerified_ = false;
+  canceled_ = false;
+
   if (request.clientDataHash.size() != ctap::kClientDataHashSize ||
       request.rpId.empty()) {
     return ctap::Status::INVALID_PARAMETER;
@@ -60,13 +70,9 @@ ctap::Status Authenticator::getAssertion(
     return uvStatus;
   }
 
-  // Every new command starts a fresh getNextAssertion sequence. A previous
-  // CANCEL stops affecting us once a new assertion request arrives.
+  // The sequence was reset at entry; only the freshly validated UV result is
+  // applied to the assertions that are about to be queued.
   pinUvVerified_ = uvVerified;
-  pendingAssertions_.clear();
-  pendingIndex_ = 0;
-  pendingUserSelected_ = false;
-  canceled_ = false;
 
   const util::Bytes rpIdHash = crypto_.sha256(assertionSpanOf(request.rpId));
   if (rpIdHash.size() != 32) {
