@@ -1,11 +1,13 @@
 #include <unity.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "../src/ble/FidoFraming.cpp"
 #include "../src/cbor/Cbor.cpp"
 #include "../src/crypto/Crypto.h"
+#include "../src/storage/CredentialStore.cpp"
 #include "../tests/support/Fakes.h"
 
 namespace {
@@ -591,6 +593,218 @@ void test_crypto_fake_contract(void) {
   TEST_ASSERT_TRUE(sig.size() > 0);
 }
 
+namespace {
+
+storage::CredentialRecord sampleCredential(const util::Bytes& key,
+                                           const util::Bytes& id,
+                                           const std::string& rpId,
+                                           const std::string& userName) {
+  storage::CredentialRecord record;
+  record.credentialId = id;
+  record.privateKey = key;
+  record.rpId = rpId;
+  record.userName = userName;
+  record.userDisplayName = userName + " Display";
+  record.userId = util::Bytes{0x10, 0x20, 0x30};
+  record.signCount = 7;
+  record.discoverable = true;
+  return record;
+}
+
+}  // namespace
+
+void test_credential_id_roundtrip(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes key = patternedBytes(32, 5, 3);
+  const util::Bytes id = store.makeCredentialId(spanOf(key));
+  TEST_ASSERT_EQUAL_size_t(14 + 32 + 8 + 16, id.size());
+  TEST_ASSERT_EQUAL_UINT8(0x01, id[0]);  // Marker.
+  TEST_ASSERT_EQUAL_UINT8(0x01, id[1]);  // Version.
+
+  util::Bytes unwrapped;
+  TEST_ASSERT_TRUE(store.unwrapCredentialId(spanOf(id), unwrapped));
+  assertSameBytes(key, unwrapped);
+
+  // A fresh store over the same backend reads the persisted device secret.
+  storage::CredentialStore reopened(fake, backend);
+  TEST_ASSERT_TRUE(reopened.init());
+  util::Bytes reopenedKey;
+  TEST_ASSERT_TRUE(reopened.unwrapCredentialId(spanOf(id), reopenedKey));
+  assertSameBytes(key, reopenedKey);
+}
+
+void test_credential_id_tamper(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes key = patternedBytes(32, 9, 1);
+  const util::Bytes id = store.makeCredentialId(spanOf(key));
+  util::Bytes unwrapped;
+
+  util::Bytes tamperedCiphertext(id);
+  tamperedCiphertext[20] ^= 0x01;
+  TEST_ASSERT_FALSE(
+      store.unwrapCredentialId(spanOf(tamperedCiphertext), unwrapped));
+  TEST_ASSERT_EQUAL_size_t(0, unwrapped.size());
+
+  util::Bytes tamperedTag(id);
+  tamperedTag[tamperedTag.size() - 1] ^= 0x80;
+  TEST_ASSERT_FALSE(store.unwrapCredentialId(spanOf(tamperedTag), unwrapped));
+
+  util::Bytes tamperedVersion(id);
+  tamperedVersion[1] = 0x02;
+  TEST_ASSERT_FALSE(store.unwrapCredentialId(spanOf(tamperedVersion), unwrapped));
+
+  util::Bytes truncated(id.begin(), id.end() - 1);
+  TEST_ASSERT_FALSE(store.unwrapCredentialId(spanOf(truncated), unwrapped));
+  TEST_ASSERT_FALSE(store.unwrapCredentialId(util::ByteSpan{}, unwrapped));
+}
+
+void test_save_load_resident(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes key = patternedBytes(32, 3, 7);
+  const util::Bytes id = store.makeCredentialId(spanOf(key));
+  const storage::CredentialRecord expected =
+      sampleCredential(key, id, "example.com", "alice");
+  TEST_ASSERT_TRUE(store.save(expected));
+
+  storage::CredentialRecord loaded;
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(id), loaded));
+  assertSameBytes(expected.credentialId, loaded.credentialId);
+  assertSameBytes(expected.privateKey, loaded.privateKey);
+  TEST_ASSERT_EQUAL_STRING("example.com", loaded.rpId.c_str());
+  TEST_ASSERT_EQUAL_STRING("alice", loaded.userName.c_str());
+  TEST_ASSERT_EQUAL_STRING("alice Display", loaded.userDisplayName.c_str());
+  assertSameBytes(expected.userId, loaded.userId);
+  TEST_ASSERT_EQUAL_UINT32(7, loaded.signCount);
+  TEST_ASSERT_TRUE(loaded.discoverable);
+
+  const util::Bytes unknownId = {0xDE, 0xAD};
+  TEST_ASSERT_FALSE(store.loadByCredentialId(spanOf(unknownId), loaded));
+
+  // The private key stays encrypted and decryptable by a fresh store instance.
+  storage::CredentialStore reopened(fake, backend);
+  TEST_ASSERT_TRUE(reopened.init());
+  storage::CredentialRecord reopenedRecord;
+  TEST_ASSERT_TRUE(reopened.loadByCredentialId(spanOf(id), reopenedRecord));
+  assertSameBytes(expected.privateKey, reopenedRecord.privateKey);
+  assertSameBytes(expected.credentialId, reopenedRecord.credentialId);
+}
+
+void test_find_by_rp_id(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes keyA = patternedBytes(32, 2, 1);
+  const util::Bytes keyB = patternedBytes(32, 2, 2);
+  const util::Bytes keyC = patternedBytes(32, 2, 3);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB));
+  const util::Bytes idC = store.makeCredentialId(spanOf(keyC));
+
+  TEST_ASSERT_TRUE(store.save(
+      sampleCredential(keyA, idA, "example.com", "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyB, idB, "example.com", "bob")));
+  TEST_ASSERT_TRUE(store.save(
+      sampleCredential(keyC, idC, "other.example", "carol")));
+
+  std::vector<storage::CredentialRecord> found;
+  TEST_ASSERT_TRUE(store.findByRpId("example.com", found));
+  TEST_ASSERT_EQUAL_size_t(2, found.size());
+  TEST_ASSERT_EQUAL_STRING("alice", found[0].userName.c_str());
+  TEST_ASSERT_EQUAL_STRING("bob", found[1].userName.c_str());
+  assertSameBytes(idA, found[0].credentialId);
+  assertSameBytes(idB, found[1].credentialId);
+
+  found.clear();
+  TEST_ASSERT_TRUE(store.findByRpId("other.example", found));
+  TEST_ASSERT_EQUAL_size_t(1, found.size());
+  TEST_ASSERT_EQUAL_STRING("carol", found[0].userName.c_str());
+
+  found.clear();
+  TEST_ASSERT_TRUE(store.findByRpId("missing.example", found));
+  TEST_ASSERT_EQUAL_size_t(0, found.size());
+}
+
+void test_pin_retry_lock(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes pin = {0x31, 0x32, 0x33, 0x34};
+  const util::Bytes wrong = {0x30, 0x30, 0x30, 0x30};
+  TEST_ASSERT_EQUAL_UINT8(8, store.pinRetries());
+  TEST_ASSERT_FALSE(store.pinBlocked());
+  TEST_ASSERT_TRUE(store.setPin(spanOf(pin)));
+
+  TEST_ASSERT_FALSE(store.verifyPin(spanOf(wrong)));
+  TEST_ASSERT_EQUAL_UINT8(7, store.pinRetries());
+  TEST_ASSERT_TRUE(store.verifyPin(spanOf(pin)));
+  TEST_ASSERT_EQUAL_UINT8(8, store.pinRetries());
+
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    TEST_ASSERT_FALSE(store.verifyPin(spanOf(wrong)));
+    TEST_ASSERT_EQUAL_UINT8(7 - attempt, store.pinRetries());
+  }
+  TEST_ASSERT_TRUE(store.pinBlocked());
+  TEST_ASSERT_EQUAL_UINT8(0, store.pinRetries());
+  TEST_ASSERT_FALSE(store.verifyPin(spanOf(pin)));
+  TEST_ASSERT_EQUAL_UINT8(0, store.pinRetries());
+
+  // Retry state and the block survive a reopen.
+  storage::CredentialStore reopened(fake, backend);
+  TEST_ASSERT_TRUE(reopened.init());
+  TEST_ASSERT_TRUE(reopened.pinBlocked());
+  TEST_ASSERT_EQUAL_UINT8(0, reopened.pinRetries());
+  TEST_ASSERT_FALSE(reopened.verifyPin(spanOf(pin)));
+}
+
+void test_factory_reset_clears_all(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes pin = {0x31, 0x32, 0x33, 0x34};
+  const util::Bytes wrong = {0x30, 0x30, 0x30, 0x30};
+  const util::Bytes key = patternedBytes(32, 11, 2);
+  const util::Bytes id = store.makeCredentialId(spanOf(key));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(key, id, "example.com", "alice")));
+  TEST_ASSERT_TRUE(store.setPin(spanOf(pin)));
+  TEST_ASSERT_FALSE(store.verifyPin(spanOf(wrong)));
+
+  TEST_ASSERT_TRUE(store.factoryReset());
+  TEST_ASSERT_EQUAL_UINT8(8, store.pinRetries());
+  TEST_ASSERT_FALSE(store.pinBlocked());
+
+  std::vector<storage::CredentialRecord> found;
+  TEST_ASSERT_TRUE(store.findByRpId("example.com", found));
+  TEST_ASSERT_EQUAL_size_t(0, found.size());
+  storage::CredentialRecord loaded;
+  TEST_ASSERT_FALSE(store.loadByCredentialId(spanOf(id), loaded));
+  TEST_ASSERT_FALSE(store.verifyPin(spanOf(pin)));
+
+  // A fresh device secret is created on the next init and usable for new IDs.
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes newId = store.makeCredentialId(spanOf(key));
+  util::Bytes unwrapped;
+  TEST_ASSERT_TRUE(store.unwrapCredentialId(spanOf(newId), unwrapped));
+  assertSameBytes(key, unwrapped);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -608,5 +822,11 @@ int main(int, char **) {
   RUN_TEST(test_frame_reject_bad_continuation);
   RUN_TEST(test_frame_split_roundtrip);
   RUN_TEST(test_crypto_fake_contract);
+  RUN_TEST(test_credential_id_roundtrip);
+  RUN_TEST(test_credential_id_tamper);
+  RUN_TEST(test_save_load_resident);
+  RUN_TEST(test_find_by_rp_id);
+  RUN_TEST(test_pin_retry_lock);
+  RUN_TEST(test_factory_reset_clears_all);
   return UNITY_END();
 }
