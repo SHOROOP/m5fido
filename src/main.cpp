@@ -1,6 +1,15 @@
 #include <Arduino.h>
 #include <M5Unified.h>
 
+#ifndef FIDO_SELFTEST
+#include "ble/FidoBle.h"
+#include "crypto/MbedTlsCrypto.h"
+#include "fido2/Authenticator.h"
+#include "storage/CredentialStore.h"
+#include "storage/StorageBackend.h"
+#include "ui/Ui.h"
+#endif
+
 #ifdef FIDO_SELFTEST
 #include "crypto/MbedTlsCrypto.h"
 
@@ -40,7 +49,7 @@ const char* runSelfTest() {
   // Step 4: sign the SHA-256 digest with ECDSA P-256.
   util::Bytes sig;
   if (!crypto.ecdsaSignP256(util::ByteSpan(priv.data(), priv.size()),
-                            util::ByteSpan(hash32.data(), hash32.size()), sig) ||
+                             util::ByteSpan(hash32.data(), hash32.size()), sig) ||
       sig.empty()) {
     return "ecdsaSignP256";
   }
@@ -71,6 +80,48 @@ const char* runSelfTest() {
 }  // namespace
 #endif
 
+#ifndef FIDO_SELFTEST
+namespace {
+
+// TODO(Task 11): replace this with ui::M5Ui (display, A/B buttons, 30 s
+// timeout and keepalive from the blocking confirmation screen). Never make
+// this temporary implementation approve an operation.
+class RejectingUi final : public ui::Ui {
+ public:
+  ui::UiResult confirmRegistration(const std::string& rpId,
+                                   const std::string&) override {
+    Serial.print("TODO(Task 11): registration prompt for ");
+    Serial.println(rpId.c_str());
+    return ui::UiResult::Rejected;
+  }
+
+  ui::UiResult confirmAuthentication(const std::string& rpId,
+                                     const std::string&) override {
+    Serial.print("TODO(Task 11): authentication prompt for ");
+    Serial.println(rpId.c_str());
+    return ui::UiResult::Rejected;
+  }
+
+  int selectAccount(const std::vector<std::string>&) override {
+    Serial.println("TODO(Task 11): account selection not available");
+    return -1;
+  }
+
+  void showStatus(const std::string& text) override {
+    Serial.println(text.c_str());
+  }
+};
+
+crypto::MbedTlsCrypto crypto;
+storage::MemoryStorageBackend storageBackend;
+storage::CredentialStore credentialStore(crypto, storageBackend);
+RejectingUi rejectingUi;
+fido2::Authenticator authenticator(crypto, credentialStore, rejectingUi);
+fido_ble::FidoBle ble(authenticator);
+
+}  // namespace
+#endif
+
 void setup() {
   M5.begin();
 
@@ -88,9 +139,19 @@ void setup() {
   } else {
     Serial.println("SELFTEST OK");
   }
+#else
+  // TODO(Task 12): replace MemoryStorageBackend with the NVS-backed
+  // implementation so credentials survive a power cycle.
+  if (!credentialStore.init()) {
+    Serial.println("FIDO: credential store init failed");
+  }
+  ble.begin();
 #endif
 }
 
 void loop() {
   M5.update();
+#ifndef FIDO_SELFTEST
+  ble.loop();
+#endif
 }
