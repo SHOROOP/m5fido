@@ -19,6 +19,11 @@ using cbor::Writer;
 // carry at most a handful of descriptors or algorithms.
 constexpr size_t kMaxListItems = 64;
 
+// A COSE_Key needs at most a map with scalar values (optionally one nested
+// array). Refuse deeper keyAgreement structures before recursing so hostile
+// input cannot exhaust the ESP32 task stack.
+constexpr size_t kMaxCopyDepth = 4;
+
 bool skipValue(Reader& reader) {
   Type type = Type::Null;
   return reader.next(type) && reader.skip();
@@ -86,7 +91,11 @@ bool enterArray(Reader& reader, size_t& count) {
 
 // Copies one well-formed CBOR item into `writer`. Used to retain the raw
 // keyAgreement COSE_Key without depending on its internal field order.
-bool copyItem(Reader& reader, Writer& writer) {
+// `depth` is bounded by kMaxCopyDepth because the input is attacker-controlled.
+bool copyItem(Reader& reader, Writer& writer, size_t depth) {
+  if (depth >= kMaxCopyDepth) {
+    return false;
+  }
   Type type = Type::Null;
   if (!reader.next(type)) {
     return false;
@@ -120,7 +129,7 @@ bool copyItem(Reader& reader, Writer& writer) {
         return false;
       }
       for (size_t i = 0; i < count; ++i) {
-        if (!copyItem(reader, writer)) {
+        if (!copyItem(reader, writer, depth + 1)) {
           return false;
         }
       }
@@ -132,7 +141,8 @@ bool copyItem(Reader& reader, Writer& writer) {
         return false;
       }
       for (size_t i = 0; i < count; ++i) {
-        if (!copyItem(reader, writer) || !copyItem(reader, writer)) {
+        if (!copyItem(reader, writer, depth + 1) ||
+            !copyItem(reader, writer, depth + 1)) {
           return false;
         }
       }
@@ -213,7 +223,15 @@ Status parseAlgorithms(Reader& reader, std::vector<int64_t>& algorithms) {
       }
       if (key == "alg") {
         Type type = Type::Null;
-        if (!reader.next(type) || !reader.readInt(alg)) {
+        if (!reader.next(type)) {
+          return Status::INVALID_CBOR;
+        }
+        // COSE "alg" is always an integer (CBOR uint or nint); a text/array
+        // value is a malformed descriptor, not a CBOR syntax error.
+        if (type != Type::Uint && type != Type::Nint) {
+          return Status::INVALID_PARAMETER;
+        }
+        if (!reader.readInt(alg)) {
           return Status::INVALID_CBOR;
         }
         foundAlg = true;
@@ -221,9 +239,13 @@ Status parseAlgorithms(Reader& reader, std::vector<int64_t>& algorithms) {
         return Status::INVALID_CBOR;
       }
     }
-    if (foundAlg) {
-      algorithms.push_back(alg);
+    if (!foundAlg) {
+      return Status::INVALID_PARAMETER;
     }
+    algorithms.push_back(alg);
+  }
+  if (count == 0) {
+    return Status::INVALID_PARAMETER;
   }
   return Status::OK;
 }
@@ -305,6 +327,7 @@ Status parseMakeCredential(Reader& reader, MakeCredentialRequest& request) {
   bool haveHash = false;
   bool haveRp = false;
   bool haveUser = false;
+  bool haveAlgorithms = false;
   for (size_t i = 0; i < count; ++i) {
     Type type = Type::Null;
     uint64_t key = 0;
@@ -326,6 +349,7 @@ Status parseMakeCredential(Reader& reader, MakeCredentialRequest& request) {
         status = parseUser(reader, request);
         break;
       case 0x04:
+        haveAlgorithms = true;
         status = parseAlgorithms(reader, request.algorithms);
         break;
       case 0x05:
@@ -358,7 +382,7 @@ Status parseMakeCredential(Reader& reader, MakeCredentialRequest& request) {
     return Status::MISSING_PARAMETER;
   }
   if (request.clientDataHash.size() != kClientDataHashSize ||
-      request.rpId.empty()) {
+      request.rpId.empty() || (haveAlgorithms && request.algorithms.empty())) {
     return Status::INVALID_PARAMETER;
   }
   return Status::OK;
@@ -446,7 +470,7 @@ Status parseClientPin(Reader& reader, ClientPinRequest& request) {
         // later without the parser needing to know their field layout.
         uint8_t buffer[256];
         Writer writer(buffer, sizeof(buffer));
-        if (!copyItem(reader, writer)) {
+        if (!copyItem(reader, writer, 0)) {
           return Status::INVALID_CBOR;
         }
         const util::ByteSpan encoded = writer.result();

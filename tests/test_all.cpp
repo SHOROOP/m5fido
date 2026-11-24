@@ -66,15 +66,25 @@ class CountingAuthenticator : public fido2::Authenticator {
  public:
   CountingAuthenticator(crypto::Crypto& crypto, storage::CredentialStore& store,
                         ui::Ui& ui)
-      : fido2::Authenticator(crypto, store, ui), makeCredentialCalls(0) {}
+      : fido2::Authenticator(crypto, store, ui),
+        makeCredentialCalls(0),
+        clientPinCalls(0) {}
 
-  ctap::Status makeCredential(const ctap::MakeCredentialRequest&,
+  ctap::Status makeCredential(const ctap::MakeCredentialRequest& request,
                               util::Bytes&) override {
     ++makeCredentialCalls;
+    algorithms = request.algorithms;
+    return ctap::Status::OK;
+  }
+
+  ctap::Status clientPin(const ctap::ClientPinRequest&, util::Bytes&) override {
+    ++clientPinCalls;
     return ctap::Status::OK;
   }
 
   int makeCredentialCalls;
+  int clientPinCalls;
+  std::vector<int64_t> algorithms;
 };
 
 }  // namespace
@@ -1132,6 +1142,160 @@ void test_dispatch_missing_parameter(void) {
   TEST_ASSERT_EQUAL_size_t(0, response.size());
 }
 
+namespace {
+
+// Full makeCredential parameters with a caller-supplied, already-encoded
+// pubKeyCredParams value for key 0x04.
+util::Bytes makeCredentialParams(const util::Bytes& encodedAlgorithms) {
+  const uint8_t hash32[32] = {0};
+  const uint8_t userId[1] = {0x42};
+  uint8_t buf[256];
+  cbor::Writer writer(buf, sizeof(buf));
+  TEST_ASSERT_TRUE(writer.beginMap(4));
+  TEST_ASSERT_TRUE(writer.writeUint(0x01));
+  TEST_ASSERT_TRUE(writer.writeBytes(util::ByteSpan(hash32, sizeof(hash32))));
+  TEST_ASSERT_TRUE(writer.writeUint(0x02));
+  TEST_ASSERT_TRUE(writer.beginMap(1));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("id")));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("example.com")));
+  TEST_ASSERT_TRUE(writer.writeUint(0x03));
+  TEST_ASSERT_TRUE(writer.beginMap(1));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("id")));
+  TEST_ASSERT_TRUE(writer.writeBytes(util::ByteSpan(userId, sizeof(userId))));
+  TEST_ASSERT_TRUE(writer.writeUint(0x04));
+  const util::ByteSpan prefix = writer.result();
+  util::Bytes params(prefix.data, prefix.data + prefix.size);
+  params.insert(params.end(), encodedAlgorithms.begin(),
+                encodedAlgorithms.end());
+  return params;
+}
+
+// clientPIN parameters {2: 2 (getKeyAgreement), 3: <raw keyAgreement>}.
+util::Bytes clientPinParams(const util::Bytes& encodedKeyAgreement) {
+  uint8_t buf[64];
+  cbor::Writer writer(buf, sizeof(buf));
+  TEST_ASSERT_TRUE(writer.beginMap(2));
+  TEST_ASSERT_TRUE(writer.writeUint(0x02));
+  TEST_ASSERT_TRUE(writer.writeUint(2));
+  TEST_ASSERT_TRUE(writer.writeUint(0x03));
+  const util::ByteSpan prefix = writer.result();
+  util::Bytes params(prefix.data, prefix.data + prefix.size);
+  params.insert(params.end(), encodedKeyAgreement.begin(),
+                encodedKeyAgreement.end());
+  return params;
+}
+
+util::Bytes encodedFrom(const cbor::Writer& writer) {
+  const util::ByteSpan encoded = writer.result();
+  return util::Bytes(encoded.data, encoded.data + encoded.size);
+}
+
+}  // namespace
+
+void test_dispatch_rejects_malformed_algorithms(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  CountingAuthenticator authenticator(crypto, store, ui);
+  util::Bytes response;
+
+  // {4: [{}]} -- descriptor without "alg".
+  const util::Bytes withoutAlg = makeCredentialParams(util::Bytes{0x81, 0xA0});
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_PARAMETER),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x01, withoutAlg)), response,
+          authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.makeCredentialCalls);
+
+  // {4: [{"alg": "ES256"}]} -- "alg" present but not an integer.
+  uint8_t wrongTypeBuf[64];
+  cbor::Writer wrongType(wrongTypeBuf, sizeof(wrongTypeBuf));
+  TEST_ASSERT_TRUE(wrongType.beginArray(1));
+  TEST_ASSERT_TRUE(wrongType.beginMap(1));
+  TEST_ASSERT_TRUE(wrongType.writeText(textSpan("alg")));
+  TEST_ASSERT_TRUE(wrongType.writeText(textSpan("ES256")));
+  const util::Bytes withStringAlg =
+      makeCredentialParams(encodedFrom(wrongType));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_PARAMETER),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x01, withStringAlg)), response,
+          authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.makeCredentialCalls);
+
+  // {4: []} -- key present but empty.
+  const util::Bytes emptyAlgorithms =
+      makeCredentialParams(util::Bytes{0x80});
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_PARAMETER),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x01, emptyAlgorithms)), response,
+          authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.makeCredentialCalls);
+
+  // {4: [{"alg": -7}]} -- still accepted and forwarded with alg == -7.
+  uint8_t validBuf[64];
+  cbor::Writer valid(validBuf, sizeof(validBuf));
+  TEST_ASSERT_TRUE(valid.beginArray(1));
+  TEST_ASSERT_TRUE(valid.beginMap(1));
+  TEST_ASSERT_TRUE(valid.writeText(textSpan("alg")));
+  TEST_ASSERT_TRUE(valid.writeInt(-7));
+  const util::Bytes withEs256 = makeCredentialParams(encodedFrom(valid));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x01, withEs256)), response,
+          authenticator)));
+  TEST_ASSERT_EQUAL_INT(1, authenticator.makeCredentialCalls);
+  TEST_ASSERT_EQUAL_size_t(1, authenticator.algorithms.size());
+  TEST_ASSERT_EQUAL_INT64(-7, authenticator.algorithms[0]);
+}
+
+void test_dispatch_rejects_deep_key_agreement(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  CountingAuthenticator authenticator(crypto, store, ui);
+  util::Bytes response;
+
+  // Five nested arrays exceed the four-level COSE_Key copy cap.
+  uint8_t deepBuf[32];
+  cbor::Writer deep(deepBuf, sizeof(deepBuf));
+  for (size_t i = 0; i < 5; ++i) {
+    TEST_ASSERT_TRUE(deep.beginArray(1));
+  }
+  TEST_ASSERT_TRUE(deep.writeUint(1));
+  const util::Bytes tooDeep =
+      clientPinParams(encodedFrom(deep));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_CBOR),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x06, tooDeep)), response,
+          authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.clientPinCalls);
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+
+  // A shallow COSE-like map stays within the cap and reaches the command.
+  uint8_t shallowBuf[32];
+  cbor::Writer shallow(shallowBuf, sizeof(shallowBuf));
+  TEST_ASSERT_TRUE(shallow.beginMap(1));
+  TEST_ASSERT_TRUE(shallow.writeUint(1));
+  TEST_ASSERT_TRUE(shallow.writeUint(2));
+  const util::Bytes normal =
+      clientPinParams(encodedFrom(shallow));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x06, normal)), response,
+          authenticator)));
+  TEST_ASSERT_EQUAL_INT(1, authenticator.clientPinCalls);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -1162,5 +1326,7 @@ int main(int, char **) {
   RUN_TEST(test_dispatch_unknown_command);
   RUN_TEST(test_dispatch_invalid_cbor);
   RUN_TEST(test_dispatch_missing_parameter);
+  RUN_TEST(test_dispatch_rejects_malformed_algorithms);
+  RUN_TEST(test_dispatch_rejects_deep_key_agreement);
   return UNITY_END();
 }
