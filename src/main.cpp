@@ -7,6 +7,7 @@
 #include "fido2/Authenticator.h"
 #include "storage/CredentialStore.h"
 #include "storage/StorageBackend.h"
+#include "ui/M5Ui.h"
 #include "ui/Ui.h"
 #endif
 
@@ -83,9 +84,8 @@ const char* runSelfTest() {
 #ifndef FIDO_SELFTEST
 namespace {
 
-// TODO(Task 11): replace this with ui::M5Ui (display, A/B buttons, 30 s
-// timeout and keepalive from the blocking confirmation screen). Never make
-// this temporary implementation approve an operation.
+// Fail-closed fallback used when M5/M5Ui initialisation fails. It can never
+// approve an operation or select an account.
 class RejectingUi final : public ui::Ui {
  public:
   ui::UiResult confirmRegistration(const std::string& rpId,
@@ -103,8 +103,8 @@ class RejectingUi final : public ui::Ui {
   }
 
   int selectAccount(const std::vector<std::string>&) override {
-    Serial.println("TODO(Task 11): account selection not available");
-    return -1;
+    Serial.println("FIDO: account selection not available");
+    return ui::M5Ui::kAccountRejected;
   }
 
   void showStatus(const std::string& text) override {
@@ -112,11 +112,50 @@ class RejectingUi final : public ui::Ui {
   }
 };
 
+// The authenticator binds its Ui& at construction, so the primary/fallback
+// choice must be represented by an object whose lifetime starts before it.
+// Until setup() confirms the display is usable, every call goes to the
+// reject-only fallback.
+class FallbackUi final : public ui::Ui {
+ public:
+  FallbackUi(ui::Ui& primary, ui::Ui& fallback)
+      : primary_(primary), fallback_(fallback), usePrimary_(false) {}
+
+  void usePrimary() { usePrimary_ = true; }
+
+  ui::UiResult confirmRegistration(const std::string& rpId,
+                                   const std::string& user) override {
+    return active().confirmRegistration(rpId, user);
+  }
+
+  ui::UiResult confirmAuthentication(const std::string& rpId,
+                                     const std::string& user) override {
+    return active().confirmAuthentication(rpId, user);
+  }
+
+  int selectAccount(const std::vector<std::string>& names) override {
+    return active().selectAccount(names);
+  }
+
+  void showStatus(const std::string& text) override {
+    active().showStatus(text);
+  }
+
+ private:
+  ui::Ui& active() { return usePrimary_ ? primary_ : fallback_; }
+
+  ui::Ui& primary_;
+  ui::Ui& fallback_;
+  bool usePrimary_;
+};
+
 crypto::MbedTlsCrypto crypto;
 storage::MemoryStorageBackend storageBackend;
 storage::CredentialStore credentialStore(crypto, storageBackend);
+ui::M5Ui m5Ui;
 RejectingUi rejectingUi;
-fido2::Authenticator authenticator(crypto, credentialStore, rejectingUi);
+FallbackUi fallbackUi(m5Ui, rejectingUi);
+fido2::Authenticator authenticator(crypto, credentialStore, fallbackUi);
 fido_ble::FidoBle ble(authenticator);
 
 }  // namespace
@@ -140,6 +179,15 @@ void setup() {
     Serial.println("SELFTEST OK");
   }
 #else
+  // M5Ui detects a missing/failed display and stays fail-closed; in that case
+  // keep the reject-only UI selected and log the degraded state.
+  m5Ui.begin();
+  if (m5Ui.ready()) {
+    fallbackUi.usePrimary();
+  } else {
+    Serial.println("FIDO: M5 UI unavailable; reject-only fallback active");
+  }
+
   // TODO(Task 12): replace MemoryStorageBackend with the NVS-backed
   // implementation so credentials survive a power cycle.
   if (!credentialStore.init()) {

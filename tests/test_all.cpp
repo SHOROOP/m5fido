@@ -17,6 +17,7 @@
 #include "../src/ctap/MakeCredential.cpp"
 #include "../src/fido2/Authenticator.cpp"
 #include "../src/fido2/Authenticator.h"
+#include "../src/ui/M5Ui.h"
 
 namespace {
 
@@ -3332,6 +3333,144 @@ void test_getassertion_failed_reauth_clears_pending(void) {
   TEST_ASSERT_EQUAL_size_t(0, next.size());
 }
 
+// A UI prompt must never outlive the 30 s CTAP user-action window. Keep the
+// assertion at file scope so a change to the pinned constant breaks the native
+// build even if every individual test happens to pass.
+static_assert(ui::UI_TIMEOUT_MS == 30000,
+              "UI_TIMEOUT_MS must remain 30 seconds");
+
+namespace {
+
+// Counts the side effect that only an approval may cause: the authenticator
+// proceeding to mint a credential or sign an assertion. Both timeout and
+// explicit rejection must leave this at zero.
+class ApprovalCountingUi final : public ui::FakeUi {
+ public:
+  ui::UiResult confirmRegistration(const std::string& rpId,
+                                   const std::string& user) override {
+    const ui::UiResult result = ui::FakeUi::confirmRegistration(rpId, user);
+    if (result == ui::UiResult::Approved) {
+      ++approvals;
+    }
+    return result;
+  }
+
+  ui::UiResult confirmAuthentication(const std::string& rpId,
+                                     const std::string& user) override {
+    const ui::UiResult result = ui::FakeUi::confirmAuthentication(rpId, user);
+    if (result == ui::UiResult::Approved) {
+      ++approvals;
+    }
+    return result;
+  }
+
+  int approvals = 0;
+};
+
+}  // namespace
+
+void test_ui_timeout_and_cancel(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ApprovalCountingUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  const ctap::MakeCredentialRequest make = baseMakeCredentialRequest();
+
+  ui.pushResult(ui::UiResult::Timeout);
+  util::Bytes timedOut;
+  TEST_ASSERT_EQUAL_HEX8(0x2F,
+                         ctap::statusCode(authenticator.makeCredential(make, timedOut)));
+  TEST_ASSERT_EQUAL_size_t(0, timedOut.size());
+  TEST_ASSERT_EQUAL_INT(0, ui.approvals);
+  assertNoCredentials(store);
+
+  ui.pushResult(ui::UiResult::Rejected);
+  util::Bytes rejected;
+  TEST_ASSERT_EQUAL_HEX8(0x27,
+                         ctap::statusCode(authenticator.makeCredential(make, rejected)));
+  TEST_ASSERT_EQUAL_size_t(0, rejected.size());
+  TEST_ASSERT_EQUAL_INT(0, ui.approvals);
+  assertNoCredentials(store);
+
+  // The same fail-closed rule applies to the signing prompt.
+  const util::Bytes key = patternedBytes(32, 5, 11);
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(key, id, "example.com", "alice")));
+  const ctap::GetAssertionRequest get = baseGetAssertionRequest();
+
+  ui.pushResult(ui::UiResult::Timeout);
+  util::Bytes assertionTimedOut;
+  TEST_ASSERT_EQUAL_HEX8(0x2F,
+                         ctap::statusCode(authenticator.getAssertion(get, assertionTimedOut)));
+  TEST_ASSERT_EQUAL_size_t(0, assertionTimedOut.size());
+  TEST_ASSERT_EQUAL_INT(0, ui.approvals);
+
+  ui.pushResult(ui::UiResult::Rejected);
+  util::Bytes assertionRejected;
+  TEST_ASSERT_EQUAL_HEX8(0x27,
+                         ctap::statusCode(authenticator.getAssertion(get, assertionRejected)));
+  TEST_ASSERT_EQUAL_size_t(0, assertionRejected.size());
+  TEST_ASSERT_EQUAL_INT(0, ui.approvals);
+}
+
+void test_ui_select_account_index_convention(void) {
+  // Named negative codes let the UI report cancel/timeout without returning a
+  // plausible-looking account index. Callers only accept >= 0.
+  TEST_ASSERT_EQUAL_INT(-1, ui::M5Ui::kAccountRejected);
+  TEST_ASSERT_EQUAL_INT(-2, ui::M5Ui::kAccountTimeout);
+  TEST_ASSERT_TRUE(ui::M5Ui::kAccountRejected < 0);
+  TEST_ASSERT_TRUE(ui::M5Ui::kAccountTimeout < 0);
+
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes keyA = patternedBytes(32, 2, 11);
+  const util::Bytes keyB = patternedBytes(32, 2, 12);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA), spanOf(rpHash));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB), spanOf(rpHash));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyA, idA, "example.com", "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyB, idB, "example.com", "bob")));
+  const ctap::GetAssertionRequest request = baseGetAssertionRequest();
+
+  // A non-negative return is a zero-based index into the shown names.
+  ui::FakeUi selectedUi;
+  selectedUi.selection = 1;
+  TEST_ASSERT_EQUAL_INT(1, selectedUi.selectAccount(std::vector<std::string>{"alice", "bob"}));
+  fido2::Authenticator selected(crypto, store, selectedUi);
+  util::Bytes selectedResponse;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(selected.getAssertion(request, selectedResponse)));
+  const ParsedAssertion chosen = parseAssertion(selectedResponse);
+  TEST_ASSERT_EQUAL_size_t(idB.size(), chosen.credentialId.size());
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(idB.data(), chosen.credentialId.data(), idB.size());
+  TEST_ASSERT_TRUE(chosen.hasUserSelected);
+  TEST_ASSERT_TRUE(chosen.userSelected);
+
+  // Either negative code means "no choice": the first credential stays first
+  // and no userSelected flag is asserted on the wire.
+  for (int noChoice = ui::M5Ui::kAccountRejected;
+       noChoice <= ui::M5Ui::kAccountTimeout; ++noChoice) {
+    ui::FakeUi noChoiceUi;
+    noChoiceUi.selection = noChoice;
+    TEST_ASSERT_TRUE(noChoiceUi.selection < 0);
+    fido2::Authenticator noChoiceAuth(crypto, store, noChoiceUi);
+    util::Bytes response;
+    TEST_ASSERT_EQUAL_INT(
+        static_cast<int>(ctap::Status::OK),
+        static_cast<int>(noChoiceAuth.getAssertion(request, response)));
+    const ParsedAssertion parsed = parseAssertion(response);
+    TEST_ASSERT_EQUAL_size_t(idA.size(), parsed.credentialId.size());
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(idA.data(), parsed.credentialId.data(), idA.size());
+    TEST_ASSERT_FALSE(parsed.hasUserSelected);
+  }
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -3393,5 +3532,7 @@ int main(int, char **) {
   RUN_TEST(test_reset_denied_keeps_state);
   RUN_TEST(test_clientpin_protocol_omitted_defaults_to_1);
   RUN_TEST(test_getassertion_failed_reauth_clears_pending);
+  RUN_TEST(test_ui_timeout_and_cancel);
+  RUN_TEST(test_ui_select_account_index_convention);
   return UNITY_END();
 }
