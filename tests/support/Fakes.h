@@ -1,0 +1,132 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "../src/crypto/Crypto.h"
+
+namespace crypto {
+
+// Deterministic fake of Crypto for native unit tests. Implements the same
+// contract with simple substitutes: patterned random bytes, an FNV-based hash,
+// AES-GCM as XOR with a repeating key plus a derived tag, ECDH as a byte mix and
+// ECDSA as the concatenation of the private scalar and the hash. Only used by
+// host-side tests; the firmware uses the mbedTLS-backed implementation.
+class FakeCrypto : public Crypto {
+ public:
+  util::Bytes random(size_t size) override {
+    util::Bytes out(size, 0);
+    for (size_t i = 0; i < size; ++i) {
+      out[i] = static_cast<uint8_t>((i * 131 + 17) & 0xFF);
+    }
+    return out;
+  }
+
+  util::Bytes sha256(util::ByteSpan input) override { return fakeSha256(input); }
+
+  util::Bytes aesGcmEncrypt(util::ByteSpan key, util::ByteSpan iv, util::ByteSpan aad, util::ByteSpan plaintext) override {
+    if (key.data == nullptr || key.size == 0 || iv.data == nullptr) {
+      return util::Bytes{};
+    }
+    const size_t keyLen = key.size;
+    const size_t streamOffset = aad.size + iv.size;
+    util::Bytes ct(plaintext.size, 0);
+    for (size_t i = 0; i < plaintext.size; ++i) {
+      ct[i] = plaintext.data[i] ^ key.data[(i + streamOffset) % keyLen];
+    }
+    util::Bytes tagInput;
+    tagInput.insert(tagInput.end(), key.data, key.data + key.size);
+    tagInput.insert(tagInput.end(), iv.data, iv.data + iv.size);
+    tagInput.insert(tagInput.end(), aad.data, aad.data + aad.size);
+    tagInput.insert(tagInput.end(), ct.data(), ct.data() + ct.size());
+    util::Bytes digest = fakeSha256(util::ByteSpan{tagInput.data(), tagInput.size()});
+    util::Bytes tag(digest.begin(), digest.begin() + 16);
+    util::Bytes out(ct);
+    out.insert(out.end(), tag.begin(), tag.end());
+    return out;
+  }
+
+  bool aesGcmDecrypt(util::ByteSpan key, util::ByteSpan iv, util::ByteSpan aad, util::ByteSpan ciphertext, util::Bytes& plaintext) override {
+    plaintext.clear();
+    if (key.data == nullptr || key.size == 0 || iv.data == nullptr ||
+        ciphertext.data == nullptr || ciphertext.size < 16) {
+      return false;
+    }
+    const size_t ctLen = ciphertext.size - 16;
+    const size_t keyLen = key.size;
+    const size_t streamOffset = aad.size + iv.size;
+    util::Bytes tagInput;
+    tagInput.insert(tagInput.end(), key.data, key.data + key.size);
+    tagInput.insert(tagInput.end(), iv.data, iv.data + iv.size);
+    tagInput.insert(tagInput.end(), aad.data, aad.data + aad.size);
+    tagInput.insert(tagInput.end(), ciphertext.data, ciphertext.data + ctLen);
+    util::Bytes digest = fakeSha256(util::ByteSpan{tagInput.data(), tagInput.size()});
+    util::Bytes expectedTag(digest.begin(), digest.begin() + 16);
+    if (expectedTag != util::Bytes(ciphertext.data + ctLen, ciphertext.data + ciphertext.size)) {
+      plaintext.clear();
+      return false;
+    }
+    util::Bytes pt(ctLen, 0);
+    for (size_t i = 0; i < ctLen; ++i) {
+      pt[i] = ciphertext.data[i] ^ key.data[(i + streamOffset) % keyLen];
+    }
+    plaintext = pt;
+    return true;
+  }
+
+  bool p256KeyPair(util::Bytes& priv, util::Bytes& pub) override {
+    priv.assign(32, 0x7B);
+    pub.assign(65, 0x00);
+    pub[0] = 0x04;
+    for (size_t i = 0; i < 32; ++i) {
+      pub[1 + i] = static_cast<uint8_t>((i * 3 + 1) & 0xFF);
+      pub[33 + i] = static_cast<uint8_t>((i * 7 + 5) & 0xFF);
+    }
+    return true;
+  }
+
+  bool ecdhP256(util::ByteSpan priv, util::ByteSpan peerPub, util::Bytes& shared) override {
+    shared.clear();
+    if (priv.data == nullptr || priv.size == 0 || peerPub.data == nullptr ||
+        peerPub.size == 0) {
+      return false;
+    }
+    const size_t sharedLen = 32;
+    shared.assign(sharedLen, 0);
+    const size_t privLen = priv.size;
+    const size_t peerLen = peerPub.size;
+    for (size_t i = 0; i < sharedLen; ++i) {
+      shared[i] = static_cast<uint8_t>(priv.data[i % privLen] ^ peerPub.data[i % peerLen]);
+    }
+    return true;
+  }
+
+  bool ecdsaSignP256(util::ByteSpan priv, util::ByteSpan hash32, util::Bytes& sigDer) override {
+    sigDer.clear();
+    if (priv.data == nullptr || hash32.data == nullptr) {
+      return false;
+    }
+    sigDer.insert(sigDer.end(), priv.data, priv.data + priv.size);
+    sigDer.insert(sigDer.end(), hash32.data, hash32.data + hash32.size);
+    return true;
+  }
+
+ private:
+  util::Bytes fakeSha256(util::ByteSpan input) {
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < input.size; ++i) {
+      hash ^= input.data[i];
+      hash *= 16777619u;
+    }
+    util::Bytes out(32, 0);
+    uint32_t value = hash;
+    for (size_t i = 0; i < out.size(); ++i) {
+      value = value * 1664525u + 1013904223u;
+      out[i] = static_cast<uint8_t>((value >> 24) & 0xFF);
+    }
+    return out;
+  }
+};
+
+}  // namespace crypto

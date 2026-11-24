@@ -5,6 +5,8 @@
 
 #include "../src/ble/FidoFraming.cpp"
 #include "../src/cbor/Cbor.cpp"
+#include "../src/crypto/Crypto.h"
+#include "../tests/support/Fakes.h"
 
 namespace {
 
@@ -542,6 +544,53 @@ void test_frame_split_roundtrip(void) {
              .size());
 }
 
+void test_crypto_fake_contract(void) {
+  crypto::FakeCrypto fake;
+
+  // random(32) returns a buffer of the requested size.
+  const util::Bytes randomBytes = fake.random(32);
+  TEST_ASSERT_EQUAL_size_t(32, randomBytes.size());
+
+  // AES-GCM encrypt/decrypt roundtrip restores the plaintext.
+  const util::Bytes key(16, 0x42);
+  const util::Bytes iv(12, 0x24);
+  const util::Bytes plaintext(16, 0x5A);
+  const util::Bytes ciphertext = fake.aesGcmEncrypt(
+      spanOf(key), spanOf(iv), util::ByteSpan{}, spanOf(plaintext));
+  // Ciphertext || 16-byte tag.
+  TEST_ASSERT_EQUAL_size_t(32, ciphertext.size());
+
+  util::Bytes decrypted;
+  const bool decryptOk =
+      fake.aesGcmDecrypt(spanOf(key), spanOf(iv), util::ByteSpan{}, spanOf(ciphertext), decrypted);
+  TEST_ASSERT_TRUE(decryptOk);
+  assertSameBytes(plaintext, decrypted);
+
+  // A modified tag must not decrypt as the original plaintext.
+  util::Bytes tampered(ciphertext);
+  tampered[tampered.size() - 1] ^= 0x01;
+  TEST_ASSERT_FALSE(fake.aesGcmDecrypt(spanOf(key), spanOf(iv),
+                                       util::ByteSpan{}, spanOf(tampered),
+                                       decrypted));
+
+  // Key generation and ECDH return the contract's fixed-size buffers.
+  util::Bytes priv;
+  util::Bytes pub;
+  TEST_ASSERT_TRUE(fake.p256KeyPair(priv, pub));
+  TEST_ASSERT_EQUAL_size_t(32, priv.size());
+  TEST_ASSERT_EQUAL_size_t(65, pub.size());
+  util::Bytes shared;
+  TEST_ASSERT_TRUE(fake.ecdhP256(spanOf(priv), spanOf(pub), shared));
+  TEST_ASSERT_EQUAL_size_t(32, shared.size());
+
+  // ECDSA P-256 sign produces a non-empty signature.
+  const util::Bytes hash32(32, 0x11);
+  util::Bytes sig;
+  const bool signOk = fake.ecdsaSignP256(spanOf(priv), spanOf(hash32), sig);
+  TEST_ASSERT_TRUE(signOk);
+  TEST_ASSERT_TRUE(sig.size() > 0);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -558,5 +607,6 @@ int main(int, char **) {
   RUN_TEST(test_frame_reject_oversize);
   RUN_TEST(test_frame_reject_bad_continuation);
   RUN_TEST(test_frame_split_roundtrip);
+  RUN_TEST(test_crypto_fake_contract);
   return UNITY_END();
 }
