@@ -48,6 +48,7 @@ enum class Command : uint8_t {
   ClientPin = 0x06,
   Reset = 0x07,
   GetNextAssertion = 0x08,
+  Selection = 0x0B,
 };
 
 // The standard sizes below are validated by the parsers in Ctap.cpp.

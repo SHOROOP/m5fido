@@ -65,6 +65,12 @@ ctap::Status Authenticator::checkPinUvAuth(const util::Bytes& param,
   return ctap::Status::OK;
 }
 
+ctap::Status Authenticator::selection(util::Bytes& response) {
+  ui_.showStatus("Select device");
+  response.clear();
+  return ctap::Status::OK;
+}
+
 ctap::Status Authenticator::reset() {
   const ui::UiResult confirmation = ui_.confirmRegistration(
       "factory reset", "erase all credentials and PIN");

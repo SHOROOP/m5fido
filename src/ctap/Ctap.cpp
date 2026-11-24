@@ -631,6 +631,8 @@ Status dispatch(util::ByteSpan request, util::Bytes& response,
     }
     case Command::GetNextAssertion:
       return authenticator.getNextAssertion(response);
+    case Command::Selection:
+      return authenticator.selection(response);
     default:
       return Status::INVALID_COMMAND;
   }

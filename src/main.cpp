@@ -2,10 +2,14 @@
 #include <M5Unified.h>
 
 #ifndef FIDO_SELFTEST
+#include <esp_err.h>
+#include <nvs_flash.h>
+
 #include "ble/FidoBle.h"
 #include "crypto/MbedTlsCrypto.h"
 #include "fido2/Authenticator.h"
 #include "storage/CredentialStore.h"
+#include "storage/NvsStorageBackend.h"
 #include "storage/StorageBackend.h"
 #include "ui/M5Ui.h"
 #include "ui/Ui.h"
@@ -148,13 +152,18 @@ class FallbackUi final : public ui::Ui {
 };
 
 crypto::MbedTlsCrypto crypto;
-storage::MemoryStorageBackend storageBackend;
+storage::NvsStorageBackend storageBackend;
 storage::CredentialStore credentialStore(crypto, storageBackend);
 ui::M5Ui m5Ui;
 RejectingUi rejectingUi;
 FallbackUi fallbackUi(m5Ui, rejectingUi);
 fido2::Authenticator authenticator(crypto, credentialStore, fallbackUi);
 fido_ble::FidoBle ble(authenticator);
+
+// BLE must never be started unless persistent storage is usable: falling back
+// to volatile storage would look like a working authenticator while silently
+// losing credentials after a power cycle.
+bool bleStarted = false;
 
 }  // namespace
 #endif
@@ -167,6 +176,26 @@ void setup() {
   digitalWrite(4, HIGH);
 
   Serial.begin(115200);
+
+#ifndef FIDO_SELFTEST
+  // NVS must be initialised before the backend opens its namespace. The
+  // backend itself is a global, so only begin() can be deferred to setup().
+  esp_err_t nvsStatus = nvs_flash_init();
+  if (nvsStatus == ESP_ERR_NVS_NEW_VERSION_FOUND ||
+      nvsStatus == ESP_ERR_NVS_NO_FREE_PAGES) {
+    Serial.printf("FIDO: NVS init %s; erasing and retrying\n",
+                  esp_err_to_name(nvsStatus));
+    nvsStatus = nvs_flash_erase();
+    if (nvsStatus == ESP_OK) {
+      nvsStatus = nvs_flash_init();
+    }
+  }
+  if (nvsStatus != ESP_OK) {
+    Serial.printf("FIDO: nvs_flash_init failed: %s; BLE disabled\n",
+                  esp_err_to_name(nvsStatus));
+    return;
+  }
+#endif
 
 #ifdef FIDO_SELFTEST
   const char* failedStep = runSelfTest();
@@ -186,18 +215,24 @@ void setup() {
     Serial.println("FIDO: M5 UI unavailable; reject-only fallback active");
   }
 
-  // TODO(Task 12): replace MemoryStorageBackend with the NVS-backed
-  // implementation so credentials survive a power cycle.
+  if (!storageBackend.begin()) {
+    Serial.println("FIDO: NVS backend begin failed; BLE disabled");
+    return;
+  }
   if (!credentialStore.init()) {
-    Serial.println("FIDO: credential store init failed");
+    Serial.println("FIDO: credential store init failed; BLE disabled");
+    return;
   }
   ble.begin();
+  bleStarted = true;
 #endif
 }
 
 void loop() {
   M5.update();
 #ifndef FIDO_SELFTEST
-  ble.loop();
+  if (bleStarted) {
+    ble.loop();
+  }
 #endif
 }

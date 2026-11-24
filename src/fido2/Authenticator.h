@@ -41,6 +41,10 @@ class Authenticator {
     return ctap::encodeGetInfo(response);
   }
 
+  // Implemented in fido2/Authenticator.cpp. CTAP 2.0 selection only shows a
+  // status message; it does not advertise CTAP 2.1 capabilities.
+  virtual ctap::Status selection(util::Bytes& response);
+
   // Implemented in fido2/Authenticator.cpp.
   virtual ctap::Status reset();
 

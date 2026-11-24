@@ -1078,6 +1078,30 @@ void test_dispatch_getinfo(void) {
   TEST_ASSERT_EQUAL_size_t(std::string::npos, raw.find("FIDO_2_1"));
 }
 
+void test_dispatch_selection(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  // authenticatorSelection (0x0B) has no response parameters; the stale
+  // content must be cleared and only a status message must reach the UI.
+  const util::Bytes request = requestWithCommand(0x0B, util::Bytes{0xA0});
+  util::Bytes response = {0xDE, 0xAD};
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(
+          ctap::dispatch(spanOf(request), response, authenticator)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  TEST_ASSERT_EQUAL_INT(0, ui.calls);
+  TEST_ASSERT_EQUAL_size_t(1, ui.statuses.size());
+  if (!ui.statuses.empty()) {
+    TEST_ASSERT_EQUAL_STRING("Select device", ui.statuses[0].c_str());
+  }
+}
+
 void test_dispatch_unknown_command(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -3499,6 +3523,7 @@ int main(int, char **) {
   RUN_TEST(test_pin_persist_failure_fails_closed);
   RUN_TEST(test_dev_secret_length_rejected);
   RUN_TEST(test_dispatch_getinfo);
+  RUN_TEST(test_dispatch_selection);
   RUN_TEST(test_dispatch_unknown_command);
   RUN_TEST(test_dispatch_invalid_cbor);
   RUN_TEST(test_dispatch_missing_parameter);
