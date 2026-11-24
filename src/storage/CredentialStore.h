@@ -37,8 +37,18 @@ class CredentialStore {
   // Loads the device secret from the backend or creates it on first run.
   bool init();
 
-  // Self-contained ID: 0x01 || version || IV(12) ||
-  // AES-GCM(privateKey || binding(8)) || tag(16).
+  // RP-scoped self-contained ID (preferred):
+  // 0x01 || version || IV(12) ||
+  // AES-GCM(privateKey || rpIdHash[0..7]) || tag(16).
+  // `rpIdHash` must contain at least 8 bytes (normally SHA-256(rpId)).
+  util::Bytes makeCredentialId(util::ByteSpan privateKey,
+                               util::ByteSpan rpIdHash);
+  bool unwrapCredentialId(util::ByteSpan id, util::ByteSpan rpIdHash,
+                          util::Bytes& privateKey);
+
+  // Legacy wrappers kept for the pinned single-argument contract. No RP hash
+  // is available here, so they use a fixed all-zero binding: such IDs are NOT
+  // scoped to an RP. New code must use the rpIdHash-aware overloads above.
   util::Bytes makeCredentialId(util::ByteSpan privateKey);
   bool unwrapCredentialId(util::ByteSpan id, util::Bytes& privateKey);
 
@@ -67,6 +77,7 @@ class CredentialStore {
   bool readRecord(uint32_t index, CredentialRecord& record);
   bool writeRecord(uint32_t index, const CredentialRecord& record);
   void registerPinFailure();
+  void lockPinOnPersistenceFailure();
 
   crypto::Crypto& crypto_;
   StorageBackend& backend_;

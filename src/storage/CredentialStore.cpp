@@ -7,17 +7,23 @@ const char kSecretKey[] = "dev_secret";
 const char kCountKey[] = "cred_count";
 const char kPinKey[] = "pin_hash";
 const char kPinStateKey[] = "pin_state";
+// Mirrored state: `init()` takes the stricter of the two copies, so a failure
+// to write the primary key cannot silently restore a more permissive state.
+const char kPinStateMirrorKey[] = "pin_state_mirror";
 const char kRecordPrefix[] = "cred_";
 
 // Device secret and AES-GCM parameters for self-contained credential IDs.
 const uint8_t kIdMarker = 0x01;
 const uint8_t kIdVersion = 0x01;
+const size_t kDeviceSecretSize = 32;
 const size_t kIvSize = 12;
 const size_t kTagSize = 16;
-// sha256(privateKey)[0..7] stands in for rpIdHash[0..7]: makeCredentialId()
-// receives only the private key, so the binding bytes are derived from it.
 const size_t kBindingSize = 8;
 const size_t kIdHeaderSize = 2 + kIvSize;
+// The legacy single-argument overloads cannot scope an ID to an RP; they use
+// an explicit all-zero binding instead of pretending to derive one from the
+// (already AEAD-protected) private key.
+const uint8_t kLegacyBinding[kBindingSize] = {0};
 
 const uint8_t kRecordFormat = 0x01;
 const uint8_t kPinAad[] = {'p', 'i', 'n'};
@@ -179,13 +185,15 @@ CredentialStore::CredentialStore(crypto::Crypto& crypto, StorageBackend& backend
 bool CredentialStore::init() {
   util::Bytes stored;
   if (backend_.read(kSecretKey, stored)) {
-    if (stored.empty()) {
+    // `read()` cannot distinguish "absent" from an I/O error, so a corrupt or
+    // wrong-length secret must never be silently replaced with a fresh one.
+    if (stored.size() != kDeviceSecretSize) {
       return false;
     }
     deviceSecret_ = stored;
   } else {
-    deviceSecret_ = crypto_.random(32);
-    if (deviceSecret_.empty() ||
+    deviceSecret_ = crypto_.random(kDeviceSecretSize);
+    if (deviceSecret_.size() != kDeviceSecretSize ||
         !backend_.write(kSecretKey, spanOf(deviceSecret_))) {
       deviceSecret_.clear();
       return false;
@@ -193,13 +201,23 @@ bool CredentialStore::init() {
   }
   initialized_ = true;
 
-  util::Bytes state;
-  if (backend_.read(kPinStateKey, state) && state.size() >= 2) {
-    pinRetries_ = state[0] > kInitialPinRetries ? kInitialPinRetries : state[0];
-    pinBlocked_ = state[1] != 0;
-  } else {
-    pinRetries_ = kInitialPinRetries;
-    pinBlocked_ = false;
+  pinRetries_ = kInitialPinRetries;
+  pinBlocked_ = false;
+  const char* stateKeys[] = {kPinStateKey, kPinStateMirrorKey};
+  for (size_t i = 0; i < 2; ++i) {
+    util::Bytes state;
+    if (!backend_.read(stateKeys[i], state) || state.size() < 2) {
+      continue;
+    }
+    const uint8_t retries =
+        state[0] > kInitialPinRetries ? kInitialPinRetries : state[0];
+    if (retries < pinRetries_) {
+      pinRetries_ = retries;
+    }
+    // retries == 0 means blocked even if the flag byte is stale or corrupt.
+    if (retries == 0 || state[1] != 0) {
+      pinBlocked_ = true;
+    }
   }
   return true;
 }
@@ -208,24 +226,22 @@ bool CredentialStore::ensureSecret() {
   return initialized_ ? true : init();
 }
 
-util::Bytes CredentialStore::makeCredentialId(util::ByteSpan privateKey) {
+util::Bytes CredentialStore::makeCredentialId(util::ByteSpan privateKey,
+                                              util::ByteSpan rpIdHash) {
   util::Bytes result;
-  if (!ensureSecret() || privateKey.data == nullptr || privateKey.size == 0) {
+  if (!ensureSecret() || privateKey.data == nullptr || privateKey.size == 0 ||
+      rpIdHash.data == nullptr || rpIdHash.size < kBindingSize) {
     return result;
   }
 
-  const util::Bytes digest = crypto_.sha256(privateKey);
-  if (digest.size() < kBindingSize) {
-    return result;
-  }
-  const util::Bytes binding(digest.begin(), digest.begin() + kBindingSize);
   const util::Bytes iv = crypto_.random(kIvSize);
   if (iv.size() != kIvSize) {
     return result;
   }
 
   util::Bytes plaintext = util::toBytes(privateKey);
-  plaintext.insert(plaintext.end(), binding.begin(), binding.end());
+  plaintext.insert(plaintext.end(), rpIdHash.data,
+                   rpIdHash.data + kBindingSize);
   const util::Bytes header = {kIdMarker, kIdVersion};
   const util::Bytes sealed = crypto_.aesGcmEncrypt(
       spanOf(deviceSecret_), spanOf(iv), spanOf(header), spanOf(plaintext));
@@ -239,10 +255,17 @@ util::Bytes CredentialStore::makeCredentialId(util::ByteSpan privateKey) {
   return result;
 }
 
+util::Bytes CredentialStore::makeCredentialId(util::ByteSpan privateKey) {
+  return makeCredentialId(privateKey,
+                          util::ByteSpan(kLegacyBinding, kBindingSize));
+}
+
 bool CredentialStore::unwrapCredentialId(util::ByteSpan id,
+                                         util::ByteSpan rpIdHash,
                                          util::Bytes& privateKey) {
   privateKey.clear();
-  if (!ensureSecret() || id.data == nullptr ||
+  if (!ensureSecret() || rpIdHash.data == nullptr ||
+      rpIdHash.size < kBindingSize || id.data == nullptr ||
       id.size < kIdHeaderSize + kBindingSize + kTagSize) {
     return false;
   }
@@ -262,18 +285,23 @@ bool CredentialStore::unwrapCredentialId(util::ByteSpan id,
   }
 
   const size_t keySize = plaintext.size() - kBindingSize;
-  util::Bytes candidate(plaintext.begin(), plaintext.begin() + keySize);
-  const util::Bytes expected = crypto_.sha256(spanOf(candidate));
-  if (expected.size() < kBindingSize) {
+  if (keySize == 0) {
     return false;
   }
-  const util::ByteSpan expectedBinding(expected.data(), kBindingSize);
   const util::ByteSpan actualBinding(plaintext.data() + keySize, kBindingSize);
-  if (!constantTimeEqual(expectedBinding, actualBinding)) {
+  if (!constantTimeEqual(actualBinding,
+                         util::ByteSpan(rpIdHash.data, kBindingSize))) {
     return false;
   }
-  privateKey = candidate;
+  privateKey.assign(plaintext.begin(), plaintext.begin() + keySize);
   return true;
+}
+
+bool CredentialStore::unwrapCredentialId(util::ByteSpan id,
+                                         util::Bytes& privateKey) {
+  return unwrapCredentialId(id,
+                            util::ByteSpan(kLegacyBinding, kBindingSize),
+                            privateKey);
 }
 
 bool CredentialStore::count(uint32_t& value) const {
@@ -416,7 +444,19 @@ bool CredentialStore::updateSignCount(util::ByteSpan id, uint32_t signCount) {
 bool CredentialStore::persistPinState() {
   const util::Bytes state = {pinRetries_,
                              static_cast<uint8_t>(pinBlocked_ ? 1 : 0)};
-  return backend_.write(kPinStateKey, spanOf(state));
+  const bool primary = backend_.write(kPinStateKey, spanOf(state));
+  const bool mirror = backend_.write(kPinStateMirrorKey, spanOf(state));
+  return primary && mirror;
+}
+
+void CredentialStore::lockPinOnPersistenceFailure() {
+  pinRetries_ = 0;
+  pinBlocked_ = true;
+  const util::Bytes locked = {0, 1};
+  // Best effort: a reopened store takes the stricter of the two copies. If
+  // both writes fail, this instance still refuses all PIN operations.
+  backend_.write(kPinStateMirrorKey, spanOf(locked));
+  backend_.write(kPinStateKey, spanOf(locked));
 }
 
 bool CredentialStore::setPin(util::ByteSpan pin) {
@@ -442,12 +482,16 @@ bool CredentialStore::setPin(util::ByteSpan pin) {
   util::Bytes blob;
   appendField(blob, iv.data(), iv.size());
   appendField(blob, sealed.data(), sealed.size());
-  if (!backend_.write(kPinKey, spanOf(blob))) {
-    return false;
-  }
+
+  // State is written before the PIN hash: a failure between the two writes
+  // must leave the device locked, not "PIN set with all retries restored".
   pinRetries_ = kInitialPinRetries;
   pinBlocked_ = false;
-  return persistPinState();
+  if (!persistPinState() || !backend_.write(kPinKey, spanOf(blob))) {
+    lockPinOnPersistenceFailure();
+    return false;
+  }
+  return true;
 }
 
 void CredentialStore::registerPinFailure() {
@@ -457,7 +501,9 @@ void CredentialStore::registerPinFailure() {
   if (pinRetries_ == 0) {
     pinBlocked_ = true;
   }
-  persistPinState();
+  if (!persistPinState()) {
+    lockPinOnPersistenceFailure();
+  }
 }
 
 bool CredentialStore::verifyPin(util::ByteSpan pin) {
@@ -489,7 +535,11 @@ bool CredentialStore::verifyPin(util::ByteSpan pin) {
     return false;
   }
   pinRetries_ = kInitialPinRetries;
-  return persistPinState();
+  if (!persistPinState()) {
+    lockPinOnPersistenceFailure();
+    return false;
+  }
+  return true;
 }
 
 uint8_t CredentialStore::pinRetries() const { return pinRetries_; }

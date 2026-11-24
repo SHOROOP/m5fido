@@ -611,6 +611,33 @@ storage::CredentialRecord sampleCredential(const util::Bytes& key,
   return record;
 }
 
+// Simulates an NVS write error for `pin_state` while keeping every other key
+// writable, so a reopened store can be checked for a bypass.
+class PinStateWriteFailureBackend : public storage::StorageBackend {
+ public:
+  explicit PinStateWriteFailureBackend(storage::MemoryStorageBackend& inner)
+      : rejectPinState(false), inner_(inner) {}
+
+  bool read(const char* key, util::Bytes& value) override {
+    return inner_.read(key, value);
+  }
+
+  bool write(const char* key, util::ByteSpan value) override {
+    if (rejectPinState && std::string(key) == "pin_state") {
+      return false;
+    }
+    return inner_.write(key, value);
+  }
+
+  bool erase(const char* key) override { return inner_.erase(key); }
+  bool eraseAll() override { return inner_.eraseAll(); }
+
+  bool rejectPinState;
+
+ private:
+  storage::MemoryStorageBackend& inner_;
+};
+
 }  // namespace
 
 void test_credential_id_roundtrip(void) {
@@ -805,6 +832,91 @@ void test_factory_reset_clears_all(void) {
   assertSameBytes(key, unwrapped);
 }
 
+void test_credential_id_rp_binding(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes key = patternedBytes(32, 17, 4);
+  const util::Bytes rpHashA = patternedBytes(32, 7, 1);
+  const util::Bytes rpHashB = patternedBytes(32, 7, 2);
+
+  const util::Bytes idA =
+      store.makeCredentialId(spanOf(key), spanOf(rpHashA));
+  const util::Bytes idB =
+      store.makeCredentialId(spanOf(key), spanOf(rpHashB));
+  TEST_ASSERT_EQUAL_size_t(14 + 32 + 8 + 16, idA.size());
+  TEST_ASSERT_EQUAL_size_t(idA.size(), idB.size());
+  TEST_ASSERT_TRUE(idA != idB);
+
+  util::Bytes unwrapped;
+  TEST_ASSERT_TRUE(
+      store.unwrapCredentialId(spanOf(idA), spanOf(rpHashA), unwrapped));
+  assertSameBytes(key, unwrapped);
+
+  unwrapped.clear();
+  TEST_ASSERT_FALSE(
+      store.unwrapCredentialId(spanOf(idA), spanOf(rpHashB), unwrapped));
+  TEST_ASSERT_EQUAL_size_t(0, unwrapped.size());
+  TEST_ASSERT_TRUE(
+      store.unwrapCredentialId(spanOf(idB), spanOf(rpHashB), unwrapped));
+  assertSameBytes(key, unwrapped);
+
+  // A short rpIdHash cannot supply the pinned 8-byte binding.
+  const util::Bytes shortHash(4, 0xAA);
+  TEST_ASSERT_EQUAL_size_t(
+      0, store.makeCredentialId(spanOf(key), spanOf(shortHash)).size());
+  unwrapped.clear();
+  TEST_ASSERT_FALSE(
+      store.unwrapCredentialId(spanOf(idA), spanOf(shortHash), unwrapped));
+}
+
+void test_pin_persist_failure_fails_closed(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend persisted;
+  PinStateWriteFailureBackend failing(persisted);
+  storage::CredentialStore store(fake, failing);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes pin = {0x31, 0x32, 0x33, 0x34};
+  const util::Bytes wrong = {0x30, 0x30, 0x30, 0x30};
+  TEST_ASSERT_TRUE(store.setPin(spanOf(pin)));
+
+  failing.rejectPinState = true;
+  TEST_ASSERT_FALSE(store.verifyPin(spanOf(wrong)));
+  TEST_ASSERT_TRUE(store.pinBlocked());
+  TEST_ASSERT_EQUAL_UINT8(0, store.pinRetries());
+  TEST_ASSERT_FALSE(store.verifyPin(spanOf(pin)));
+
+  // Reopening over the underlying normal backend must not revive the PIN.
+  storage::CredentialStore reopened(fake, persisted);
+  TEST_ASSERT_TRUE(reopened.init());
+  TEST_ASSERT_TRUE(reopened.pinBlocked());
+  TEST_ASSERT_EQUAL_UINT8(0, reopened.pinRetries());
+  TEST_ASSERT_FALSE(reopened.verifyPin(spanOf(pin)));
+  TEST_ASSERT_FALSE(reopened.verifyPin(spanOf(wrong)));
+}
+
+void test_dev_secret_length_rejected(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  const util::Bytes badSecret(16, 0x5A);
+  TEST_ASSERT_TRUE(backend.write("dev_secret", spanOf(badSecret)));
+
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_FALSE(store.init());
+  util::Bytes stored;
+  TEST_ASSERT_TRUE(backend.read("dev_secret", stored));
+  assertSameBytes(badSecret, stored);  // Never silently overwritten.
+
+  const util::Bytes key = patternedBytes(32, 3, 1);
+  TEST_ASSERT_EQUAL_size_t(0, store.makeCredentialId(spanOf(key)).size());
+  util::Bytes unwrapped;
+  TEST_ASSERT_FALSE(store.unwrapCredentialId(spanOf(key), unwrapped));
+  TEST_ASSERT_FALSE(store.verifyPin(spanOf(key)));
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -828,5 +940,8 @@ int main(int, char **) {
   RUN_TEST(test_find_by_rp_id);
   RUN_TEST(test_pin_retry_lock);
   RUN_TEST(test_factory_reset_clears_all);
+  RUN_TEST(test_credential_id_rp_binding);
+  RUN_TEST(test_pin_persist_failure_fails_closed);
+  RUN_TEST(test_dev_secret_length_rejected);
   return UNITY_END();
 }
