@@ -140,13 +140,23 @@ namespace ui {
 // unrelated tests never block. Every prompt and status message is recorded.
 class FakeUi : public Ui {
  public:
-  FakeUi() : defaultResult(UiResult::Approved), selection(0), calls(0) {}
+  // Identifies which prompt was shown last, so tests can verify that a
+  // registration command used confirmRegistration() rather than one of the
+  // authentication/selection entry points.
+  enum class Prompt { None, Registration, Authentication, AccountSelection };
+
+  FakeUi()
+      : defaultResult(UiResult::Approved),
+        selection(0),
+        calls(0),
+        lastPrompt(Prompt::None) {}
 
   void pushResult(UiResult result) { script.push_back(result); }
 
   UiResult confirmRegistration(const std::string& rpId,
                                const std::string& user) override {
     ++calls;
+    lastPrompt = Prompt::Registration;
     lastRpId = rpId;
     lastUser = user;
     return takeResult();
@@ -155,6 +165,7 @@ class FakeUi : public Ui {
   UiResult confirmAuthentication(const std::string& rpId,
                                  const std::string& user) override {
     ++calls;
+    lastPrompt = Prompt::Authentication;
     lastRpId = rpId;
     lastUser = user;
     return takeResult();
@@ -162,6 +173,7 @@ class FakeUi : public Ui {
 
   int selectAccount(const std::vector<std::string>& names) override {
     ++calls;
+    lastPrompt = Prompt::AccountSelection;
     shownNames = names;
     lastRpId.clear();
     lastUser.clear();
@@ -175,6 +187,7 @@ class FakeUi : public Ui {
   UiResult defaultResult;
   int selection;
   int calls;
+  Prompt lastPrompt;
   std::string lastRpId;
   std::string lastUser;
   std::vector<std::string> shownNames;

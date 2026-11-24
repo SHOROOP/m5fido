@@ -22,10 +22,9 @@ class Authenticator {
 
   virtual ~Authenticator() = default;
 
+  // Implemented in ctap/MakeCredential.cpp.
   virtual ctap::Status makeCredential(const ctap::MakeCredentialRequest&,
-                                      util::Bytes&) {
-    return ctap::Status::NOT_ALLOWED;
-  }
+                                      util::Bytes&);
 
   virtual ctap::Status getAssertion(const ctap::GetAssertionRequest&,
                                     util::Bytes&) {
