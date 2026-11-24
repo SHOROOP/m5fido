@@ -64,7 +64,7 @@ python -m platformio run -e m5stack-stickc-plus2 -t erase
 железной платы. На Windows перед запуском добавьте MinGW-w64 в `PATH`:
 
 ```powershell
-$env:PATH = "D:\Tools\mingw64\bin;$env:PATH"
+$env:PATH = "<path-to-mingw64>\bin;$env:PATH"   # например, D:\Tools\mingw64\bin
 python -m platformio test -e native -v
 ```
 
@@ -101,8 +101,12 @@ ECDH на этой паре, подпись ECDSA 32-байтного хэша �
    но BLE-соединение шифруется и бондинг сохраняется.
 3. Убедитесь, что устройство сопряжено *до* первого WebAuthn-запроса: браузер
    требует защищённое (bonded) соединение для CTAP-команд.
-4. Если вы стирали NVS (например, при `ESP_ERR_NVS_NEW_VERSION_FOUND`), бондинг
-   нужно повторить заново.
+4. Восстановление NVS при `ESP_ERR_NVS_NEW_VERSION_FOUND` (или
+   `ESP_ERR_NVS_NO_FREE_PAGES`) вызывает `nvs_flash_erase()`: стирается **вся**
+   partition NVS, а не только пространство `fido2`. Поэтому уничтожаются
+   device secret FIDO, состояние PIN и все resident credentials — после такой
+   процедуры устройство нужно зарегистрировать заново и повторить бондинг
+   (BLE-ключи сопряжения тоже стираются).
 
 ## Проверка BLE вручную (nRF Connect)
 

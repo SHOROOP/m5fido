@@ -172,7 +172,7 @@ async def probe(target):
     status = payload[0] if payload else None
     cbor = payload[1:] if payload else b""
     print("Response cmd:    0x%02X" % cmd)
-    print("Response frame:  0x83 || %s" % payload.hex(" "))
+    print("Response frame:  0x%02X || %s" % (cmd, payload.hex(" ")))
     print("CTAP status:     0x%02X" % status if status is not None
           else "CTAP status:     <missing>")
     print("getInfo CBOR:    %s" % cbor.hex(" "))
@@ -188,8 +188,8 @@ async def probe(target):
                "0x%02X" % status if status is not None else "missing"),
         report("FIDO_2_0", b"FIDO_2_0" in cbor,
                "present" if b"FIDO_2_0" in cbor else "absent"),
-        report("ble transport", b"ble" in cbor,
-               "present" if b"ble" in cbor else "absent"),
+        report("ble transport", b"\x63ble" in cbor,
+               "present" if b"\x63ble" in cbor else "absent"),
         report("alg -7 (ES256)", has_alg_minus_7(cbor),
                "present" if has_alg_minus_7(cbor) else "absent"),
     ]
