@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
+#include <string>
 #include <vector>
 
 #include "../crypto/Crypto.h"
@@ -26,14 +28,11 @@ class Authenticator {
   virtual ctap::Status makeCredential(const ctap::MakeCredentialRequest&,
                                       util::Bytes&);
 
+  // Implemented in ctap/GetAssertion.cpp.
   virtual ctap::Status getAssertion(const ctap::GetAssertionRequest&,
-                                    util::Bytes&) {
-    return ctap::Status::NOT_ALLOWED;
-  }
+                                    util::Bytes&);
 
-  virtual ctap::Status getNextAssertion(util::Bytes&) {
-    return ctap::Status::NOT_ALLOWED;
-  }
+  virtual ctap::Status getNextAssertion(util::Bytes&);
 
   virtual ctap::Status clientPin(const ctap::ClientPinRequest&, util::Bytes&) {
     return ctap::Status::NOT_ALLOWED;
@@ -43,24 +42,56 @@ class Authenticator {
     return ctap::encodeGetInfo(response);
   }
 
-  virtual ctap::Status reset() { return ctap::Status::NOT_ALLOWED; }
+  virtual ctap::Status reset() {
+    // Task 9 implements the real reset; keep clearing the volatile counters.
+    nonResidentCounters_.clear();
+    return ctap::Status::NOT_ALLOWED;
+  }
 
   virtual void cancel() {
     canceled_ = true;
     pendingAssertions_.clear();
+    pendingIndex_ = 0;
     pinUvAuthToken_.clear();
+    // Non-resident sign counters deliberately survive cancel(): only a device
+    // reset/restart may discard them.
   }
 
  protected:
+  // One credential in the pending getNextAssertion sequence. Everything the
+  // response needs is captured here because getNextAssertion takes no request.
+  struct PendingAssertion {
+    std::string rpId;
+    util::Bytes rpIdHash;
+    util::Bytes clientDataHash;
+    util::Bytes credentialId;
+    util::Bytes privateKey;
+    util::Bytes userId;
+    std::string userName;
+    std::string userDisplayName;
+    uint32_t signCount = 0;
+    bool discoverable = false;
+    bool persisted = false;  // Stored record: signCount goes to the NVS store.
+  };
+
+  // Prompts once and encodes one assertion; bumps no counters on failure.
+  ctap::Status issuePendingAssertion(size_t index, util::Bytes& response);
+
   crypto::Crypto& crypto_;
   storage::CredentialStore& store_;
   ui::Ui& ui_;
 
   // State reserved for the pending getNextAssertion sequence and the PIN/UV
   // auth token produced by clientPIN. cancel() invalidates both.
-  std::vector<util::Bytes> pendingAssertions_;
+  std::vector<PendingAssertion> pendingAssertions_;
+  size_t pendingIndex_ = 0;
   util::Bytes pinUvAuthToken_;
   bool canceled_;
+
+  // Non-discoverable credentials have no NVS record, so their counters are
+  // volatile: keyed by credential ID, incremented per issued assertion, and
+  // cleared only by reset()/restart (never by cancel()).
+  std::map<std::string, uint32_t> nonResidentCounters_;
 };
 
 }  // namespace fido2

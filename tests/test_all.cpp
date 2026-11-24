@@ -11,6 +11,7 @@
 #include "../src/storage/CredentialStore.cpp"
 #include "../tests/support/Fakes.h"
 #include "../src/ctap/Ctap.cpp"
+#include "../src/ctap/GetAssertion.cpp"
 #include "../src/ctap/GetInfo.cpp"
 #include "../src/ctap/MakeCredential.cpp"
 #include "../src/fido2/Authenticator.h"
@@ -1324,6 +1325,173 @@ void assertNoCredentials(storage::CredentialStore& store) {
   TEST_ASSERT_EQUAL_size_t(0, records.size());
 }
 
+ctap::GetAssertionRequest baseGetAssertionRequest() {
+  ctap::GetAssertionRequest request;
+  request.rpId = "example.com";
+  request.clientDataHash.assign(32, 0x5A);
+  request.up = true;
+  return request;
+}
+
+struct ParsedAssertion {
+  util::Bytes credentialId;
+  std::string credentialType;
+  util::Bytes authData;
+  util::Bytes signature;
+  bool hasUser = false;
+  util::Bytes userId;
+  std::string userName;
+  std::string userDisplayName;
+  bool hasNumberOfCredentials = false;
+  uint64_t numberOfCredentials = 0;
+  bool hasUserSelected = false;
+  bool userSelected = false;
+};
+
+ParsedAssertion parseAssertion(const util::Bytes& response) {
+  ParsedAssertion parsed;
+  cbor::Reader reader(spanOf(response));
+  cbor::Type type = cbor::Type::Null;
+  size_t count = 0;
+  TEST_ASSERT_TRUE(reader.next(type));
+  assertType(cbor::Type::Map, type);
+  TEST_ASSERT_TRUE(reader.enterMap(count));
+  TEST_ASSERT_TRUE(count >= 3);
+  TEST_ASSERT_TRUE(count <= 6);
+  for (size_t i = 0; i < count; ++i) {
+    uint64_t key = 0;
+    TEST_ASSERT_TRUE(reader.next(type));
+    TEST_ASSERT_TRUE(reader.readUint(key));
+    switch (key) {
+      case 0x01: {  // credential descriptor
+        size_t fields = 0;
+        TEST_ASSERT_TRUE(reader.next(type));
+        assertType(cbor::Type::Map, type);
+        TEST_ASSERT_TRUE(reader.enterMap(fields));
+        TEST_ASSERT_EQUAL_size_t(2, fields);
+        for (size_t j = 0; j < fields; ++j) {
+          util::ByteSpan field;
+          TEST_ASSERT_TRUE(reader.next(type));
+          assertType(cbor::Type::Text, type);
+          TEST_ASSERT_TRUE(reader.readText(field));
+          const std::string name = textString(field);
+          TEST_ASSERT_TRUE(reader.next(type));
+          if (name == "id") {
+            util::ByteSpan value;
+            TEST_ASSERT_TRUE(reader.readBytes(value));
+            parsed.credentialId.assign(value.data, value.data + value.size);
+          } else if (name == "type") {
+            util::ByteSpan value;
+            TEST_ASSERT_TRUE(reader.readText(value));
+            parsed.credentialType = textString(value);
+          } else {
+            TEST_ASSERT_TRUE(reader.skip());
+          }
+        }
+        break;
+      }
+      case 0x02: {  // authData
+        util::ByteSpan value;
+        TEST_ASSERT_TRUE(reader.next(type));
+        assertType(cbor::Type::Bytes, type);
+        TEST_ASSERT_TRUE(reader.readBytes(value));
+        parsed.authData.assign(value.data, value.data + value.size);
+        break;
+      }
+      case 0x03: {  // signature
+        util::ByteSpan value;
+        TEST_ASSERT_TRUE(reader.next(type));
+        assertType(cbor::Type::Bytes, type);
+        TEST_ASSERT_TRUE(reader.readBytes(value));
+        parsed.signature.assign(value.data, value.data + value.size);
+        break;
+      }
+      case 0x04: {  // user entity (discoverable credentials only)
+        size_t fields = 0;
+        parsed.hasUser = true;
+        TEST_ASSERT_TRUE(reader.next(type));
+        assertType(cbor::Type::Map, type);
+        TEST_ASSERT_TRUE(reader.enterMap(fields));
+        TEST_ASSERT_TRUE(fields >= 1);
+        TEST_ASSERT_TRUE(fields <= 3);
+        for (size_t j = 0; j < fields; ++j) {
+          util::ByteSpan field;
+          TEST_ASSERT_TRUE(reader.next(type));
+          assertType(cbor::Type::Text, type);
+          TEST_ASSERT_TRUE(reader.readText(field));
+          const std::string name = textString(field);
+          TEST_ASSERT_TRUE(reader.next(type));
+          if (name == "id") {
+            util::ByteSpan value;
+            TEST_ASSERT_TRUE(reader.readBytes(value));
+            parsed.userId.assign(value.data, value.data + value.size);
+          } else if (name == "name") {
+            util::ByteSpan value;
+            TEST_ASSERT_TRUE(reader.readText(value));
+            parsed.userName = textString(value);
+          } else if (name == "displayName") {
+            util::ByteSpan value;
+            TEST_ASSERT_TRUE(reader.readText(value));
+            parsed.userDisplayName = textString(value);
+          } else {
+            TEST_ASSERT_TRUE(reader.skip());
+          }
+        }
+        break;
+      }
+      case 0x05: {  // numberOfCredentials
+        parsed.hasNumberOfCredentials = true;
+        TEST_ASSERT_TRUE(reader.next(type));
+        assertType(cbor::Type::Uint, type);
+        TEST_ASSERT_TRUE(reader.readUint(parsed.numberOfCredentials));
+        break;
+      }
+      case 0x06: {  // userSelected
+        parsed.hasUserSelected = true;
+        TEST_ASSERT_TRUE(reader.next(type));
+        assertType(cbor::Type::Bool, type);
+        TEST_ASSERT_TRUE(reader.readBool(parsed.userSelected));
+        break;
+      }
+      default:
+        TEST_ASSERT_TRUE(reader.skip());
+        break;
+    }
+  }
+  TEST_ASSERT_TRUE(reader.done());
+  return parsed;
+}
+
+struct ParsedAssertionAuthData {
+  util::Bytes rpIdHash;
+  uint8_t flags = 0;
+  uint32_t signCount = 0;
+};
+
+ParsedAssertionAuthData parseAssertionAuthData(const util::Bytes& authData) {
+  ParsedAssertionAuthData parsed;
+  TEST_ASSERT_EQUAL_size_t(37, authData.size());  // No attested credential data.
+  parsed.rpIdHash.assign(authData.begin(), authData.begin() + 32);
+  parsed.flags = authData[32];
+  parsed.signCount = (static_cast<uint32_t>(authData[33]) << 24) |
+                     (static_cast<uint32_t>(authData[34]) << 16) |
+                     (static_cast<uint32_t>(authData[35]) << 8) |
+                     static_cast<uint32_t>(authData[36]);
+  return parsed;
+}
+
+void assertAssertionSignature(crypto::Crypto& crypto, const util::Bytes& key,
+                              const ctap::GetAssertionRequest& request,
+                              const ParsedAssertion& assertion) {
+  util::Bytes signedData = assertion.authData;
+  signedData.insert(signedData.end(), request.clientDataHash.begin(),
+                    request.clientDataHash.end());
+  const util::Bytes hash = crypto.sha256(spanOf(signedData));
+  util::Bytes expected;
+  TEST_ASSERT_TRUE(crypto.ecdsaSignP256(spanOf(key), spanOf(hash), expected));
+  assertSameBytes(expected, assertion.signature);
+}
+
 }  // namespace
 
 void test_dispatch_rejects_malformed_algorithms(void) {
@@ -1752,6 +1920,333 @@ void test_makecredential_store_full(void) {
                            records.size());
 }
 
+void test_getassertion_by_allow_list(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes key = patternedBytes(32, 5, 1);
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+  TEST_ASSERT_TRUE(id.size() > 0);
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(id);
+
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_EQUAL_UINT8(0xA3, response[0]);  // 3-entry CBOR map, no status.
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
+                        static_cast<int>(ui.lastPrompt));
+  TEST_ASSERT_EQUAL_STRING("example.com", ui.lastRpId.c_str());
+  TEST_ASSERT_EQUAL_INT(1, ui.calls);
+
+  const ParsedAssertion assertion = parseAssertion(response);
+  TEST_ASSERT_EQUAL_STRING("public-key", assertion.credentialType.c_str());
+  assertSameBytes(id, assertion.credentialId);
+  TEST_ASSERT_FALSE(assertion.hasUser);  // Non-resident: no user entity.
+  TEST_ASSERT_FALSE(assertion.hasNumberOfCredentials);
+  TEST_ASSERT_FALSE(assertion.hasUserSelected);
+  TEST_ASSERT_TRUE(assertion.signature.size() > 0);
+
+  const ParsedAssertionAuthData data =
+      parseAssertionAuthData(assertion.authData);
+  assertSameBytes(rpHash, data.rpIdHash);
+  TEST_ASSERT_TRUE((data.flags & 0x01) != 0);  // UP after UI approval.
+  TEST_ASSERT_EQUAL_UINT8(0, data.flags & 0x04);  // UV stays clear (Task 9).
+  TEST_ASSERT_EQUAL_UINT8(0, data.flags & 0x40);  // No attested credential data.
+  TEST_ASSERT_EQUAL_UINT32(1, data.signCount);
+  assertAssertionSignature(crypto, key, request, assertion);
+  assertNoCredentials(store);
+
+  // Denial and timeout surface as CTAP errors; neither emits an assertion nor
+  // consumes a sign counter.
+  ui.pushResult(ui::UiResult::Rejected);
+  util::Bytes denied;
+  const ctap::Status rejected = authenticator.getAssertion(request, denied);
+  TEST_ASSERT_EQUAL_HEX8(0x27, ctap::statusCode(rejected));
+  TEST_ASSERT_EQUAL_size_t(0, denied.size());
+
+  ui.pushResult(ui::UiResult::Timeout);
+  util::Bytes timedOut;
+  const ctap::Status timeout = authenticator.getAssertion(request, timedOut);
+  TEST_ASSERT_EQUAL_HEX8(0x2F, ctap::statusCode(timeout));
+  TEST_ASSERT_EQUAL_size_t(0, timedOut.size());
+
+  util::Bytes next;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, next)));
+  const ParsedAssertion nextAssertion = parseAssertion(next);
+  TEST_ASSERT_EQUAL_UINT32(
+      2, parseAssertionAuthData(nextAssertion.authData).signCount);
+}
+
+void test_getassertion_rp_id_mismatch(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes key = patternedBytes(32, 4, 2);
+  const util::Bytes otherHash = crypto.sha256(textSpan("other.example"));
+  const util::Bytes foreignId =
+      store.makeCredentialId(spanOf(key), spanOf(otherHash));
+  TEST_ASSERT_TRUE(foreignId.size() > 0);
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(foreignId);
+  util::Bytes response;
+  const ctap::Status mismatch = authenticator.getAssertion(request, response);
+  TEST_ASSERT_EQUAL_HEX8(0x22, ctap::statusCode(mismatch));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  TEST_ASSERT_EQUAL_INT(0, ui.calls);  // No prompt for unusable credentials.
+
+  // A malformed ID is ignored the same way.
+  request.allowList.clear();
+  request.allowList.push_back(util::Bytes{0xDE, 0xAD});
+  const ctap::Status malformed = authenticator.getAssertion(request, response);
+  TEST_ASSERT_EQUAL_HEX8(0x22, ctap::statusCode(malformed));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+
+  // Neither one hides a valid ID later in the allowList.
+  const util::Bytes ownHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes ownId = store.makeCredentialId(spanOf(key), spanOf(ownHash));
+  request.allowList.push_back(ownId);
+  util::Bytes accepted;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, accepted)));
+  assertSameBytes(ownId, parseAssertion(accepted).credentialId);
+}
+
+void test_getassertion_resident_by_rp(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes key = patternedBytes(32, 3, 7);
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(key, id, "example.com", "alice")));
+
+  // findByRpId() does not filter on discoverable: getAssertion must.
+  const util::Bytes hiddenKey = patternedBytes(32, 3, 8);
+  const util::Bytes hiddenId =
+      store.makeCredentialId(spanOf(hiddenKey), spanOf(rpHash));
+  storage::CredentialRecord hidden =
+      sampleCredential(hiddenKey, hiddenId, "example.com", "hidden");
+  hidden.discoverable = false;
+  TEST_ASSERT_TRUE(store.save(hidden));
+
+  // A resident credential of another RP is not a candidate either.
+  const util::Bytes otherHash = crypto.sha256(textSpan("other.example"));
+  const util::Bytes otherKey = patternedBytes(32, 3, 9);
+  const util::Bytes otherId =
+      store.makeCredentialId(spanOf(otherKey), spanOf(otherHash));
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(otherKey, otherId, "other.example", "carol")));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.rk = true;
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
+                        static_cast<int>(ui.lastPrompt));
+  TEST_ASSERT_EQUAL_STRING("example.com", ui.lastRpId.c_str());
+  TEST_ASSERT_EQUAL_STRING("alice", ui.lastUser.c_str());
+
+  const ParsedAssertion assertion = parseAssertion(response);
+  TEST_ASSERT_FALSE(assertion.hasNumberOfCredentials);
+  TEST_ASSERT_TRUE(assertion.hasUser);
+  TEST_ASSERT_EQUAL_STRING("alice", assertion.userName.c_str());
+  TEST_ASSERT_EQUAL_STRING("alice Display", assertion.userDisplayName.c_str());
+  assertSameBytes(util::Bytes{0x10, 0x20, 0x30}, assertion.userId);
+
+  const ParsedAssertionAuthData data =
+      parseAssertionAuthData(assertion.authData);
+  assertSameBytes(rpHash, data.rpIdHash);
+  TEST_ASSERT_TRUE((data.flags & 0x01) != 0);
+  TEST_ASSERT_EQUAL_UINT32(8, data.signCount);  // Stored record started at 7.
+  assertAssertionSignature(crypto, key, request, assertion);
+
+  storage::CredentialRecord updated;
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(id), updated));
+  TEST_ASSERT_EQUAL_UINT32(8, updated.signCount);
+}
+
+void test_getassertion_multiple_accounts(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes keyA = patternedBytes(32, 2, 1);
+  const util::Bytes keyB = patternedBytes(32, 2, 2);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA), spanOf(rpHash));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB), spanOf(rpHash));
+  storage::CredentialRecord alice = sampleCredential(keyA, idA, "example.com", "alice");
+  storage::CredentialRecord bob = sampleCredential(keyB, idB, "example.com", "bob");
+  alice.signCount = 7;
+  bob.signCount = 3;
+  TEST_ASSERT_TRUE(store.save(alice));
+  TEST_ASSERT_TRUE(store.save(bob));
+
+  ui::FakeUi ui;
+  ui.selection = 1;  // The user picks the second listed account first.
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+
+  util::Bytes first;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, first)));
+  TEST_ASSERT_EQUAL_size_t(2, ui.shownNames.size());
+  TEST_ASSERT_EQUAL_STRING("alice", ui.shownNames[0].c_str());
+  TEST_ASSERT_EQUAL_STRING("bob", ui.shownNames[1].c_str());
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
+                        static_cast<int>(ui.lastPrompt));
+  const ParsedAssertion parsedFirst = parseAssertion(first);
+  TEST_ASSERT_TRUE(parsedFirst.hasNumberOfCredentials);
+  TEST_ASSERT_EQUAL_UINT64(2, parsedFirst.numberOfCredentials);
+  TEST_ASSERT_TRUE(parsedFirst.hasUserSelected);
+  TEST_ASSERT_TRUE(parsedFirst.userSelected);
+  assertSameBytes(idB, parsedFirst.credentialId);
+  TEST_ASSERT_EQUAL_STRING("bob", parsedFirst.userName.c_str());
+  TEST_ASSERT_EQUAL_UINT32(
+      4, parseAssertionAuthData(parsedFirst.authData).signCount);
+  assertAssertionSignature(crypto, keyB, request, parsedFirst);
+
+  util::Bytes second;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getNextAssertion(second)));
+  const ParsedAssertion parsedSecond = parseAssertion(second);
+  assertSameBytes(idA, parsedSecond.credentialId);
+  TEST_ASSERT_EQUAL_STRING("alice", parsedSecond.userName.c_str());
+  TEST_ASSERT_TRUE(parsedSecond.hasNumberOfCredentials);
+  TEST_ASSERT_EQUAL_UINT64(2, parsedSecond.numberOfCredentials);
+  TEST_ASSERT_TRUE(parsedSecond.userSelected);
+  TEST_ASSERT_EQUAL_UINT32(
+      8, parseAssertionAuthData(parsedSecond.authData).signCount);
+  assertAssertionSignature(crypto, keyA, request, parsedSecond);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
+                        static_cast<int>(ui.lastPrompt));
+
+  util::Bytes third;
+  const ctap::Status exhausted = authenticator.getNextAssertion(third);
+  TEST_ASSERT_EQUAL_HEX8(0x30, ctap::statusCode(exhausted));
+  TEST_ASSERT_EQUAL_size_t(0, third.size());
+
+  // A fresh getAssertion resets the sequence, and cancel() invalidates it.
+  util::Bytes restarted;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, restarted)));
+  authenticator.cancel();
+  util::Bytes afterCancel;
+  TEST_ASSERT_EQUAL_HEX8(
+      0x30, ctap::statusCode(authenticator.getNextAssertion(afterCancel)));
+  TEST_ASSERT_EQUAL_size_t(0, afterCancel.size());
+
+  // Every getNextAssertion issuance needs its own fresh confirmation.
+  util::Bytes again;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, again)));
+  ui.pushResult(ui::UiResult::Rejected);
+  util::Bytes deniedNext;
+  TEST_ASSERT_EQUAL_HEX8(
+      0x27, ctap::statusCode(authenticator.getNextAssertion(deniedNext)));
+  TEST_ASSERT_EQUAL_size_t(0, deniedNext.size());
+
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, again)));
+  ui.pushResult(ui::UiResult::Timeout);
+  util::Bytes timedOutNext;
+  TEST_ASSERT_EQUAL_HEX8(
+      0x2F, ctap::statusCode(authenticator.getNextAssertion(timedOutNext)));
+  TEST_ASSERT_EQUAL_size_t(0, timedOutNext.size());
+}
+
+void test_getassertion_no_credentials(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  util::Bytes response;
+  const ctap::Status empty = authenticator.getAssertion(request, response);
+  TEST_ASSERT_EQUAL_HEX8(0x2E, ctap::statusCode(empty));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  TEST_ASSERT_EQUAL_INT(0, ui.calls);
+  TEST_ASSERT_EQUAL_HEX8(
+      0x30, ctap::statusCode(authenticator.getNextAssertion(response)));
+
+  // A clientDataHash of the wrong size is rejected before any lookup.
+  request.clientDataHash.resize(31);
+  const ctap::Status badHash = authenticator.getAssertion(request, response);
+  TEST_ASSERT_EQUAL_HEX8(0x02, ctap::statusCode(badHash));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+}
+
+void test_getassertion_sign_count_increments(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes key = patternedBytes(32, 9, 4);
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(id);
+
+  util::Bytes first;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, first)));
+  const ParsedAssertion parsedFirst = parseAssertion(first);
+  TEST_ASSERT_EQUAL_UINT32(
+      1, parseAssertionAuthData(parsedFirst.authData).signCount);
+  assertAssertionSignature(crypto, key, request, parsedFirst);
+
+  util::Bytes second;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, second)));
+  const ParsedAssertion parsedSecond = parseAssertion(second);
+  TEST_ASSERT_EQUAL_UINT32(
+      2, parseAssertionAuthData(parsedSecond.authData).signCount);
+  assertAssertionSignature(crypto, key, request, parsedSecond);
+  TEST_ASSERT_FALSE(parsedFirst.signature == parsedSecond.signature);
+  assertNoCredentials(store);  // The counter is volatile, not in NVS.
+
+  // cancel() resets pending state only: this non-resident counter survives.
+  authenticator.cancel();
+  util::Bytes third;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, third)));
+  TEST_ASSERT_EQUAL_UINT32(
+      3, parseAssertionAuthData(parseAssertion(third).authData).signCount);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -1791,5 +2286,11 @@ int main(int, char **) {
   RUN_TEST(test_makecredential_unsupported_alg);
   RUN_TEST(test_makecredential_rejected_by_user);
   RUN_TEST(test_makecredential_store_full);
+  RUN_TEST(test_getassertion_by_allow_list);
+  RUN_TEST(test_getassertion_rp_id_mismatch);
+  RUN_TEST(test_getassertion_resident_by_rp);
+  RUN_TEST(test_getassertion_multiple_accounts);
+  RUN_TEST(test_getassertion_no_credentials);
+  RUN_TEST(test_getassertion_sign_count_increments);
   return UNITY_END();
 }
