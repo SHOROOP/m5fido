@@ -88,27 +88,25 @@ namespace {
 // approve an operation or select an account.
 class RejectingUi final : public ui::Ui {
  public:
-  ui::UiResult confirmRegistration(const std::string& rpId,
+  ui::UiResult confirmRegistration(const std::string&,
                                    const std::string&) override {
-    Serial.print("TODO(Task 11): registration prompt for ");
-    Serial.println(rpId.c_str());
+    Serial.println("FIDO: prompt unavailable (reject-only fallback)");
     return ui::UiResult::Rejected;
   }
 
-  ui::UiResult confirmAuthentication(const std::string& rpId,
+  ui::UiResult confirmAuthentication(const std::string&,
                                      const std::string&) override {
-    Serial.print("TODO(Task 11): authentication prompt for ");
-    Serial.println(rpId.c_str());
+    Serial.println("FIDO: prompt unavailable (reject-only fallback)");
     return ui::UiResult::Rejected;
   }
 
   int selectAccount(const std::vector<std::string>&) override {
-    Serial.println("FIDO: account selection not available");
+    Serial.println("FIDO: account selection unavailable (reject-only fallback)");
     return ui::M5Ui::kAccountRejected;
   }
 
-  void showStatus(const std::string& text) override {
-    Serial.println(text.c_str());
+  void showStatus(const std::string&) override {
+    Serial.println("FIDO: status suppressed (reject-only fallback)");
   }
 };
 

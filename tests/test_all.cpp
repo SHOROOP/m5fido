@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -3454,8 +3455,8 @@ void test_ui_select_account_index_convention(void) {
 
   // Either negative code means "no choice": the first credential stays first
   // and no userSelected flag is asserted on the wire.
-  for (int noChoice = ui::M5Ui::kAccountRejected;
-       noChoice <= ui::M5Ui::kAccountTimeout; ++noChoice) {
+  for (int noChoice : {ui::M5Ui::kAccountRejected,
+                       ui::M5Ui::kAccountTimeout}) {
     ui::FakeUi noChoiceUi;
     noChoiceUi.selection = noChoice;
     TEST_ASSERT_TRUE(noChoiceUi.selection < 0);
