@@ -1,0 +1,4 @@
+.worktrees/
+.pio/
+.vscode/
+.DS_Store
