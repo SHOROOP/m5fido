@@ -2,9 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "../src/crypto/Crypto.h"
+#include "../src/ui/Ui.h"
 
 namespace crypto {
 
@@ -130,3 +132,64 @@ class FakeCrypto : public Crypto {
 };
 
 }  // namespace crypto
+
+namespace ui {
+
+// Scriptable UI for authenticator tests. Results are consumed in order; when
+// the script is exhausted `defaultResult` (Approved by default) is returned so
+// unrelated tests never block. Every prompt and status message is recorded.
+class FakeUi : public Ui {
+ public:
+  FakeUi() : defaultResult(UiResult::Approved), selection(0), calls(0) {}
+
+  void pushResult(UiResult result) { script.push_back(result); }
+
+  UiResult confirmRegistration(const std::string& rpId,
+                               const std::string& user) override {
+    ++calls;
+    lastRpId = rpId;
+    lastUser = user;
+    return takeResult();
+  }
+
+  UiResult confirmAuthentication(const std::string& rpId,
+                                 const std::string& user) override {
+    ++calls;
+    lastRpId = rpId;
+    lastUser = user;
+    return takeResult();
+  }
+
+  int selectAccount(const std::vector<std::string>& names) override {
+    ++calls;
+    shownNames = names;
+    lastRpId.clear();
+    lastUser.clear();
+    return selection;
+  }
+
+  void showStatus(const std::string& text) override {
+    statuses.push_back(text);
+  }
+
+  UiResult defaultResult;
+  int selection;
+  int calls;
+  std::string lastRpId;
+  std::string lastUser;
+  std::vector<std::string> shownNames;
+  std::vector<std::string> statuses;
+  std::vector<UiResult> script;
+
+ private:
+  UiResult takeResult() {
+    if (script.empty()) {
+      return defaultResult;
+    }
+    const UiResult result = script.front();
+    script.erase(script.begin());
+    return result;
+  }
+};
+
+}  // namespace ui

@@ -1,0 +1,615 @@
+#include "Ctap.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "../cbor/Cbor.h"
+#include "../fido2/Authenticator.h"
+
+namespace ctap {
+namespace {
+
+using cbor::Reader;
+using cbor::Type;
+using cbor::Writer;
+
+// Guards against hostile inputs claiming huge collections. Real CTAP messages
+// carry at most a handful of descriptors or algorithms.
+constexpr size_t kMaxListItems = 64;
+
+bool skipValue(Reader& reader) {
+  Type type = Type::Null;
+  return reader.next(type) && reader.skip();
+}
+
+std::string textToString(util::ByteSpan span) {
+  if (span.size == 0) {
+    return std::string();
+  }
+  return std::string(reinterpret_cast<const char*>(span.data), span.size);
+}
+
+bool readTextKey(Reader& reader, std::string& key) {
+  Type type = Type::Null;
+  util::ByteSpan span;
+  if (!reader.next(type) || type != Type::Text || !reader.readText(span)) {
+    return false;
+  }
+  key = textToString(span);
+  return true;
+}
+
+Status readBytesValue(Reader& reader, util::Bytes& out) {
+  Type type = Type::Null;
+  util::ByteSpan span;
+  if (!reader.next(type) || type != Type::Bytes || !reader.readBytes(span)) {
+    return Status::INVALID_CBOR;
+  }
+  out = util::toBytes(span);
+  return Status::OK;
+}
+
+Status readTextValue(Reader& reader, std::string& out) {
+  Type type = Type::Null;
+  util::ByteSpan span;
+  if (!reader.next(type) || type != Type::Text || !reader.readText(span)) {
+    return Status::INVALID_CBOR;
+  }
+  out = textToString(span);
+  return Status::OK;
+}
+
+Status readUint8Value(Reader& reader, uint8_t& out) {
+  Type type = Type::Null;
+  uint64_t value = 0;
+  if (!reader.next(type) || type != Type::Uint || !reader.readUint(value)) {
+    return Status::INVALID_CBOR;
+  }
+  if (value > 0xFF) {
+    return Status::INVALID_PARAMETER;
+  }
+  out = static_cast<uint8_t>(value);
+  return Status::OK;
+}
+
+bool enterMap(Reader& reader, size_t& count) {
+  Type type = Type::Null;
+  return reader.next(type) && type == Type::Map && reader.enterMap(count);
+}
+
+bool enterArray(Reader& reader, size_t& count) {
+  Type type = Type::Null;
+  return reader.next(type) && type == Type::Array && reader.enterArray(count);
+}
+
+// Copies one well-formed CBOR item into `writer`. Used to retain the raw
+// keyAgreement COSE_Key without depending on its internal field order.
+bool copyItem(Reader& reader, Writer& writer) {
+  Type type = Type::Null;
+  if (!reader.next(type)) {
+    return false;
+  }
+  switch (type) {
+    case Type::Uint: {
+      uint64_t value = 0;
+      return reader.readUint(value) && writer.writeUint(value);
+    }
+    case Type::Nint: {
+      int64_t value = 0;
+      return reader.readInt(value) && writer.writeInt(value);
+    }
+    case Type::Bytes: {
+      util::ByteSpan value;
+      return reader.readBytes(value) && writer.writeBytes(value);
+    }
+    case Type::Text: {
+      util::ByteSpan value;
+      return reader.readText(value) && writer.writeText(value);
+    }
+    case Type::Bool: {
+      bool value = false;
+      return reader.readBool(value) && writer.writeBool(value);
+    }
+    case Type::Null:
+      return reader.skip() && writer.writeNull();
+    case Type::Array: {
+      size_t count = 0;
+      if (!reader.enterArray(count) || !writer.beginArray(count)) {
+        return false;
+      }
+      for (size_t i = 0; i < count; ++i) {
+        if (!copyItem(reader, writer)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case Type::Map: {
+      size_t count = 0;
+      if (!reader.enterMap(count) || !writer.beginMap(count)) {
+        return false;
+      }
+      for (size_t i = 0; i < count; ++i) {
+        if (!copyItem(reader, writer) || !copyItem(reader, writer)) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+Status parseRp(Reader& reader, std::string& rpId) {
+  size_t count = 0;
+  if (!enterMap(reader, count)) {
+    return Status::INVALID_CBOR;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    std::string key;
+    if (!readTextKey(reader, key)) {
+      return Status::INVALID_CBOR;
+    }
+    if (key == "id") {
+      const Status status = readTextValue(reader, rpId);
+      if (status != Status::OK) {
+        return status;
+      }
+    } else if (!skipValue(reader)) {
+      return Status::INVALID_CBOR;
+    }
+  }
+  return Status::OK;
+}
+
+Status parseUser(Reader& reader, MakeCredentialRequest& request) {
+  size_t count = 0;
+  if (!enterMap(reader, count)) {
+    return Status::INVALID_CBOR;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    std::string key;
+    if (!readTextKey(reader, key)) {
+      return Status::INVALID_CBOR;
+    }
+    Status status = Status::OK;
+    if (key == "id") {
+      status = readBytesValue(reader, request.userId);
+    } else if (key == "name") {
+      status = readTextValue(reader, request.userName);
+    } else if (key == "displayName") {
+      status = readTextValue(reader, request.userDisplayName);
+    } else if (!skipValue(reader)) {
+      return Status::INVALID_CBOR;
+    }
+    if (status != Status::OK) {
+      return status;
+    }
+  }
+  return Status::OK;
+}
+
+Status parseAlgorithms(Reader& reader, std::vector<int64_t>& algorithms) {
+  size_t count = 0;
+  if (!enterArray(reader, count)) {
+    return Status::INVALID_CBOR;
+  }
+  if (count > kMaxListItems) {
+    return Status::INVALID_PARAMETER;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    size_t fields = 0;
+    if (!enterMap(reader, fields)) {
+      return Status::INVALID_CBOR;
+    }
+    bool foundAlg = false;
+    int64_t alg = 0;
+    for (size_t j = 0; j < fields; ++j) {
+      std::string key;
+      if (!readTextKey(reader, key)) {
+        return Status::INVALID_CBOR;
+      }
+      if (key == "alg") {
+        Type type = Type::Null;
+        if (!reader.next(type) || !reader.readInt(alg)) {
+          return Status::INVALID_CBOR;
+        }
+        foundAlg = true;
+      } else if (!skipValue(reader)) {
+        return Status::INVALID_CBOR;
+      }
+    }
+    if (foundAlg) {
+      algorithms.push_back(alg);
+    }
+  }
+  return Status::OK;
+}
+
+Status parseCredentialList(Reader& reader, std::vector<util::Bytes>& list) {
+  size_t count = 0;
+  if (!enterArray(reader, count)) {
+    return Status::INVALID_CBOR;
+  }
+  if (count > kMaxListItems) {
+    return Status::INVALID_PARAMETER;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    size_t fields = 0;
+    if (!enterMap(reader, fields)) {
+      return Status::INVALID_CBOR;
+    }
+    bool foundId = false;
+    for (size_t j = 0; j < fields; ++j) {
+      std::string key;
+      if (!readTextKey(reader, key)) {
+        return Status::INVALID_CBOR;
+      }
+      if (key == "id") {
+        util::Bytes id;
+        const Status status = readBytesValue(reader, id);
+        if (status != Status::OK) {
+          return status;
+        }
+        list.push_back(id);
+        foundId = true;
+      } else if (!skipValue(reader)) {
+        return Status::INVALID_CBOR;
+      }
+    }
+    if (!foundId) {
+      return Status::INVALID_PARAMETER;
+    }
+  }
+  return Status::OK;
+}
+
+Status parseOptionFlags(Reader& reader, bool& rk, bool& uv, bool& up) {
+  size_t count = 0;
+  if (!enterMap(reader, count)) {
+    return Status::INVALID_CBOR;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    std::string key;
+    if (!readTextKey(reader, key)) {
+      return Status::INVALID_CBOR;
+    }
+    Type type = Type::Null;
+    bool value = false;
+    if (key == "rk" || key == "uv" || key == "up") {
+      if (!reader.next(type) || type != Type::Bool ||
+          !reader.readBool(value)) {
+        return Status::INVALID_CBOR;
+      }
+      if (key == "rk") {
+        rk = value;
+      } else if (key == "uv") {
+        uv = value;
+      } else {
+        up = value;
+      }
+    } else if (!skipValue(reader)) {
+      return Status::INVALID_CBOR;
+    }
+  }
+  return Status::OK;
+}
+
+Status parseMakeCredential(Reader& reader, MakeCredentialRequest& request) {
+  size_t count = 0;
+  if (!enterMap(reader, count)) {
+    return Status::INVALID_CBOR;
+  }
+  bool haveHash = false;
+  bool haveRp = false;
+  bool haveUser = false;
+  for (size_t i = 0; i < count; ++i) {
+    Type type = Type::Null;
+    uint64_t key = 0;
+    if (!reader.next(type) || type != Type::Uint || !reader.readUint(key)) {
+      return Status::INVALID_CBOR;
+    }
+    Status status = Status::OK;
+    switch (key) {
+      case 0x01:
+        haveHash = true;
+        status = readBytesValue(reader, request.clientDataHash);
+        break;
+      case 0x02:
+        haveRp = true;
+        status = parseRp(reader, request.rpId);
+        break;
+      case 0x03:
+        haveUser = true;
+        status = parseUser(reader, request);
+        break;
+      case 0x04:
+        status = parseAlgorithms(reader, request.algorithms);
+        break;
+      case 0x05:
+        status = parseCredentialList(reader, request.excludeList);
+        break;
+      case 0x06:  // extensions -- parsed, not supported in this version.
+        status = skipValue(reader) ? Status::OK : Status::INVALID_CBOR;
+        break;
+      case 0x07:
+        status = parseOptionFlags(reader, request.rk, request.uv, request.up);
+        break;
+      case 0x08:
+        status = readUint8Value(reader, request.attestation);
+        break;
+      case 0x09:
+        status = readBytesValue(reader, request.pinUvAuthParam);
+        break;
+      case 0x0A:
+        status = readUint8Value(reader, request.pinUvAuthProtocol);
+        break;
+      default:
+        status = skipValue(reader) ? Status::OK : Status::INVALID_CBOR;
+        break;
+    }
+    if (status != Status::OK) {
+      return status;
+    }
+  }
+  if (!haveHash || !haveRp || !haveUser) {
+    return Status::MISSING_PARAMETER;
+  }
+  if (request.clientDataHash.size() != kClientDataHashSize ||
+      request.rpId.empty()) {
+    return Status::INVALID_PARAMETER;
+  }
+  return Status::OK;
+}
+
+Status parseGetAssertion(Reader& reader, GetAssertionRequest& request) {
+  size_t count = 0;
+  if (!enterMap(reader, count)) {
+    return Status::INVALID_CBOR;
+  }
+  bool haveRpId = false;
+  bool haveHash = false;
+  for (size_t i = 0; i < count; ++i) {
+    Type type = Type::Null;
+    uint64_t key = 0;
+    if (!reader.next(type) || type != Type::Uint || !reader.readUint(key)) {
+      return Status::INVALID_CBOR;
+    }
+    Status status = Status::OK;
+    switch (key) {
+      case 0x01:
+        haveRpId = true;
+        status = readTextValue(reader, request.rpId);
+        break;
+      case 0x02:
+        haveHash = true;
+        status = readBytesValue(reader, request.clientDataHash);
+        break;
+      case 0x03:
+        status = parseCredentialList(reader, request.allowList);
+        break;
+      case 0x04:  // extensions
+        status = skipValue(reader) ? Status::OK : Status::INVALID_CBOR;
+        break;
+      case 0x05:
+        status = parseOptionFlags(reader, request.rk, request.uv, request.up);
+        break;
+      case 0x06:
+        status = readBytesValue(reader, request.pinUvAuthParam);
+        break;
+      case 0x07:
+        status = readUint8Value(reader, request.pinUvAuthProtocol);
+        break;
+      default:
+        status = skipValue(reader) ? Status::OK : Status::INVALID_CBOR;
+        break;
+    }
+    if (status != Status::OK) {
+      return status;
+    }
+  }
+  if (!haveRpId || !haveHash) {
+    return Status::MISSING_PARAMETER;
+  }
+  if (request.rpId.empty() ||
+      request.clientDataHash.size() != kClientDataHashSize) {
+    return Status::INVALID_PARAMETER;
+  }
+  return Status::OK;
+}
+
+Status parseClientPin(Reader& reader, ClientPinRequest& request) {
+  size_t count = 0;
+  if (!enterMap(reader, count)) {
+    return Status::INVALID_CBOR;
+  }
+  bool haveSubCommand = false;
+  for (size_t i = 0; i < count; ++i) {
+    Type type = Type::Null;
+    uint64_t key = 0;
+    if (!reader.next(type) || type != Type::Uint || !reader.readUint(key)) {
+      return Status::INVALID_CBOR;
+    }
+    Status status = Status::OK;
+    switch (key) {
+      case 0x01:
+        status = readUint8Value(reader, request.pinUvAuthProtocol);
+        break;
+      case 0x02:
+        haveSubCommand = true;
+        status = readUint8Value(reader, request.subCommand);
+        break;
+      case 0x03: {
+        // COSE_Key maps are retained verbatim so clientPIN can decode them
+        // later without the parser needing to know their field layout.
+        uint8_t buffer[256];
+        Writer writer(buffer, sizeof(buffer));
+        if (!copyItem(reader, writer)) {
+          return Status::INVALID_CBOR;
+        }
+        const util::ByteSpan encoded = writer.result();
+        request.keyAgreement.assign(encoded.data, encoded.data + encoded.size);
+        break;
+      }
+      case 0x04:
+        status = readBytesValue(reader, request.pinUvAuthParam);
+        break;
+      case 0x05:
+        status = readBytesValue(reader, request.newPinEnvelope);
+        break;
+      case 0x06:
+        status = readBytesValue(reader, request.pinHashEnvelope);
+        break;
+      default:
+        status = skipValue(reader) ? Status::OK : Status::INVALID_CBOR;
+        break;
+    }
+    if (status != Status::OK) {
+      return status;
+    }
+  }
+  return haveSubCommand ? Status::OK : Status::MISSING_PARAMETER;
+}
+
+// First pass: locate the command byte while validating the outer map.
+Status findCommand(util::ByteSpan request, Command& command, bool& found) {
+  Reader reader(request);
+  size_t count = 0;
+  if (!enterMap(reader, count)) {
+    return Status::INVALID_CBOR;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    Type type = Type::Null;
+    uint64_t key = 0;
+    if (!reader.next(type) || type != Type::Uint || !reader.readUint(key)) {
+      return Status::INVALID_CBOR;
+    }
+    if (key == 0x01) {
+      uint64_t raw = 0;
+      if (!reader.next(type) || type != Type::Uint || !reader.readUint(raw) ||
+          raw > 0xFF) {
+        return Status::INVALID_CBOR;
+      }
+      command = static_cast<Command>(static_cast<uint8_t>(raw));
+      found = true;
+    } else if (!skipValue(reader)) {
+      return Status::INVALID_CBOR;
+    }
+  }
+  if (!reader.done()) {
+    return Status::INVALID_CBOR;
+  }
+  return Status::OK;
+}
+
+// Second pass: hand the parameters map (key 0x02) to a command-specific parser.
+template <typename Parse>
+Status parseParams(util::ByteSpan request, Parse parse, bool& found) {
+  Reader reader(request);
+  size_t count = 0;
+  if (!enterMap(reader, count)) {
+    return Status::INVALID_CBOR;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    Type type = Type::Null;
+    uint64_t key = 0;
+    if (!reader.next(type) || type != Type::Uint || !reader.readUint(key)) {
+      return Status::INVALID_CBOR;
+    }
+    if (key == 0x02) {
+      found = true;
+      const Status status = parse(reader);
+      if (status != Status::OK) {
+        return status;
+      }
+      continue;  // Still consume any entries following the parameters.
+    }
+    if (!skipValue(reader)) {
+      return Status::INVALID_CBOR;
+    }
+  }
+  return reader.done() ? Status::OK : Status::INVALID_CBOR;
+}
+
+}  // namespace
+
+Status dispatch(util::ByteSpan request, util::Bytes& response,
+                fido2::Authenticator& authenticator) {
+  response.clear();
+
+  Command command = static_cast<Command>(0);
+  bool haveCommand = false;
+  Status status = findCommand(request, command, haveCommand);
+  if (status != Status::OK) {
+    return status;
+  }
+  if (!haveCommand) {
+    return Status::INVALID_COMMAND;
+  }
+
+  switch (command) {
+    case Command::GetInfo:
+      return authenticator.getInfo(response);
+    case Command::Cancel:
+      authenticator.cancel();
+      return Status::OK;
+    case Command::Reset:
+      return authenticator.reset();
+    case Command::MakeCredential: {
+      MakeCredentialRequest parsed;
+      bool haveParams = false;
+      status = parseParams(request,
+                           [&parsed](Reader& reader) {
+                             return parseMakeCredential(reader, parsed);
+                           },
+                           haveParams);
+      if (status != Status::OK) {
+        return status;
+      }
+      if (!haveParams) {
+        return Status::MISSING_PARAMETER;
+      }
+      return authenticator.makeCredential(parsed, response);
+    }
+    case Command::GetAssertion: {
+      GetAssertionRequest parsed;
+      bool haveParams = false;
+      status = parseParams(request,
+                           [&parsed](Reader& reader) {
+                             return parseGetAssertion(reader, parsed);
+                           },
+                           haveParams);
+      if (status != Status::OK) {
+        return status;
+      }
+      if (!haveParams) {
+        return Status::MISSING_PARAMETER;
+      }
+      return authenticator.getAssertion(parsed, response);
+    }
+    case Command::ClientPin: {
+      ClientPinRequest parsed;
+      bool haveParams = false;
+      status = parseParams(request,
+                           [&parsed](Reader& reader) {
+                             return parseClientPin(reader, parsed);
+                           },
+                           haveParams);
+      if (status != Status::OK) {
+        return status;
+      }
+      if (!haveParams) {
+        return Status::MISSING_PARAMETER;
+      }
+      return authenticator.clientPin(parsed, response);
+    }
+    case Command::GetNextAssertion:
+      return authenticator.getNextAssertion(response);
+    default:
+      return Status::INVALID_COMMAND;
+  }
+}
+
+}  // namespace ctap

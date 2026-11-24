@@ -1,6 +1,7 @@
 #include <unity.h>
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,9 @@
 #include "../src/crypto/Crypto.h"
 #include "../src/storage/CredentialStore.cpp"
 #include "../tests/support/Fakes.h"
+#include "../src/ctap/Ctap.cpp"
+#include "../src/ctap/GetInfo.cpp"
+#include "../src/fido2/Authenticator.h"
 
 namespace {
 
@@ -34,6 +38,44 @@ void assertRejected(util::ByteSpan input) {
   cbor::Type type = cbor::Type::Null;
   TEST_ASSERT_FALSE(reader.next(type));
 }
+
+util::ByteSpan textSpan(const char* value) {
+  return util::ByteSpan(reinterpret_cast<const uint8_t*>(value),
+                        std::strlen(value));
+}
+
+std::string textString(util::ByteSpan value) {
+  return std::string(reinterpret_cast<const char*>(value.data), value.size);
+}
+
+// Wraps an already-encoded CBOR parameters map in {1: command, 2: params}.
+util::Bytes requestWithCommand(uint8_t command, const util::Bytes& params) {
+  uint8_t encodedCommand[4];
+  cbor::Writer writer(encodedCommand, sizeof(encodedCommand));
+  TEST_ASSERT_TRUE(writer.writeUint(command));
+  const util::ByteSpan raw = writer.result();
+
+  util::Bytes request = {0xA2, 0x01};
+  request.insert(request.end(), raw.data, raw.data + raw.size);
+  request.push_back(0x02);
+  request.insert(request.end(), params.begin(), params.end());
+  return request;
+}
+
+class CountingAuthenticator : public fido2::Authenticator {
+ public:
+  CountingAuthenticator(crypto::Crypto& crypto, storage::CredentialStore& store,
+                        ui::Ui& ui)
+      : fido2::Authenticator(crypto, store, ui), makeCredentialCalls(0) {}
+
+  ctap::Status makeCredential(const ctap::MakeCredentialRequest&,
+                              util::Bytes&) override {
+    ++makeCredentialCalls;
+    return ctap::Status::OK;
+  }
+
+  int makeCredentialCalls;
+};
 
 }  // namespace
 
@@ -917,6 +959,179 @@ void test_dev_secret_length_rejected(void) {
   TEST_ASSERT_FALSE(store.verifyPin(spanOf(key)));
 }
 
+void test_dispatch_getinfo(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  const util::Bytes request = requestWithCommand(0x04, util::Bytes{0xA0});
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(
+          ctap::dispatch(spanOf(request), response, authenticator)));
+
+  cbor::Reader reader(spanOf(response));
+  cbor::Type type = cbor::Type::Null;
+  size_t count = 0;
+  TEST_ASSERT_TRUE(reader.next(type));
+  assertType(cbor::Type::Map, type);
+  TEST_ASSERT_TRUE(reader.enterMap(count));
+
+  bool foundVersions = false;
+  bool foundTransports = false;
+  bool foundAaguid = false;
+  bool foundAlgorithm = false;
+  uint64_t key = 0;
+  for (size_t i = 0; i < count; ++i) {
+    TEST_ASSERT_TRUE(reader.next(type));
+    TEST_ASSERT_TRUE(reader.readUint(key));
+    TEST_ASSERT_TRUE(reader.next(type));
+    switch (key) {
+      case 0x01: {  // versions
+        size_t versions = 0;
+        TEST_ASSERT_TRUE(reader.enterArray(versions));
+        TEST_ASSERT_EQUAL_size_t(1, versions);
+        TEST_ASSERT_TRUE(reader.next(type));
+        util::ByteSpan version;
+        TEST_ASSERT_TRUE(reader.readText(version));
+        TEST_ASSERT_EQUAL_STRING("FIDO_2_0", textString(version).c_str());
+        foundVersions = true;
+        break;
+      }
+      case 0x03: {  // aaguid
+        util::ByteSpan aaguid;
+        TEST_ASSERT_TRUE(reader.readBytes(aaguid));
+        TEST_ASSERT_EQUAL_size_t(16, aaguid.size);
+        foundAaguid = true;
+        break;
+      }
+      case 0x09: {  // transports
+        size_t transports = 0;
+        TEST_ASSERT_TRUE(reader.enterArray(transports));
+        TEST_ASSERT_EQUAL_size_t(1, transports);
+        TEST_ASSERT_TRUE(reader.next(type));
+        util::ByteSpan transport;
+        TEST_ASSERT_TRUE(reader.readText(transport));
+        TEST_ASSERT_EQUAL_STRING("ble", textString(transport).c_str());
+        foundTransports = true;
+        break;
+      }
+      case 0x0A: {  // algorithms
+        size_t algorithms = 0;
+        TEST_ASSERT_TRUE(reader.enterArray(algorithms));
+        TEST_ASSERT_EQUAL_size_t(1, algorithms);
+        TEST_ASSERT_TRUE(reader.next(type));
+        assertType(cbor::Type::Map, type);
+        size_t fields = 0;
+        TEST_ASSERT_TRUE(reader.enterMap(fields));
+        bool foundAlg = false;
+        for (size_t j = 0; j < fields; ++j) {
+          TEST_ASSERT_TRUE(reader.next(type));
+          util::ByteSpan field;
+          TEST_ASSERT_TRUE(reader.readText(field));
+          TEST_ASSERT_TRUE(reader.next(type));
+          if (textString(field) == "alg") {
+            int64_t alg = 0;
+            TEST_ASSERT_TRUE(reader.readInt(alg));
+            TEST_ASSERT_EQUAL_INT64(-7, alg);
+            foundAlg = true;
+          } else {
+            TEST_ASSERT_TRUE(reader.skip());
+          }
+        }
+        TEST_ASSERT_TRUE(foundAlg);
+        foundAlgorithm = true;
+        break;
+      }
+      default:
+        TEST_ASSERT_TRUE(reader.skip());
+        break;
+    }
+  }
+  TEST_ASSERT_TRUE(reader.done());
+  TEST_ASSERT_TRUE(foundVersions);
+  TEST_ASSERT_TRUE(foundTransports);
+  TEST_ASSERT_TRUE(foundAaguid);
+  TEST_ASSERT_TRUE(foundAlgorithm);
+
+  const std::string raw(response.begin(), response.end());
+  TEST_ASSERT_EQUAL_size_t(std::string::npos, raw.find("FIDO_2_1"));
+}
+
+void test_dispatch_unknown_command(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  const util::Bytes request = requestWithCommand(0x7F, util::Bytes{0xA0});
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_COMMAND),
+      static_cast<int>(
+          ctap::dispatch(spanOf(request), response, authenticator)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+}
+
+void test_dispatch_invalid_cbor(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  const util::Bytes garbage = {0x1C};  // Reserved CBOR additional info.
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_CBOR),
+      static_cast<int>(
+          ctap::dispatch(spanOf(garbage), response, authenticator)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+
+  const util::Bytes truncated = {0xA2, 0x01, 0x04};
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_CBOR),
+      static_cast<int>(
+          ctap::dispatch(spanOf(truncated), response, authenticator)));
+}
+
+void test_dispatch_missing_parameter(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  CountingAuthenticator authenticator(crypto, store, ui);
+
+  // {2: {"id": "example.com"}} -- deliberately no clientDataHash (key 1).
+  uint8_t buf[128];
+  cbor::Writer writer(buf, sizeof(buf));
+  TEST_ASSERT_TRUE(writer.beginMap(1));
+  TEST_ASSERT_TRUE(writer.writeUint(0x02));
+  TEST_ASSERT_TRUE(writer.beginMap(1));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("id")));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("example.com")));
+  const util::ByteSpan encoded = writer.result();
+  const util::Bytes params(encoded.data, encoded.data + encoded.size);
+  const util::Bytes request = requestWithCommand(0x01, params);
+
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::MISSING_PARAMETER),
+      static_cast<int>(
+          ctap::dispatch(spanOf(request), response, authenticator)));
+  TEST_ASSERT_EQUAL_INT(
+      0, authenticator.makeCredentialCalls);  // Rejected before invocation.
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -943,5 +1158,9 @@ int main(int, char **) {
   RUN_TEST(test_credential_id_rp_binding);
   RUN_TEST(test_pin_persist_failure_fails_closed);
   RUN_TEST(test_dev_secret_length_rejected);
+  RUN_TEST(test_dispatch_getinfo);
+  RUN_TEST(test_dispatch_unknown_command);
+  RUN_TEST(test_dispatch_invalid_cbor);
+  RUN_TEST(test_dispatch_missing_parameter);
   return UNITY_END();
 }
