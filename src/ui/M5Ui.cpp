@@ -191,6 +191,25 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
   uint32_t lastShownSecond = 0;
   sendUpNeeded();
 
+  enum class PressResult { None, Confirm, Changed };
+  const auto applyButton = [&](int buttonIndex, bool clicked) {
+    if (!clicked) {
+      return PressResult::None;
+    }
+    switch (accountButton(buttonIndex)) {
+      case AccountButton::Confirm:
+        return PressResult::Confirm;
+      case AccountButton::Next:
+        index = (index + 1) % names.size();
+        return PressResult::Changed;
+      case AccountButton::Previous:
+        index = (index + names.size() - 1) % names.size();
+        return PressResult::Changed;
+      default:
+        return PressResult::None;
+    }
+  };
+
   for (;;) {
     const uint32_t now = millis();
     const uint32_t elapsed = static_cast<uint32_t>(now - start);
@@ -207,23 +226,18 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
     if (M5.BtnB.wasHold() || M5.BtnB.wasReleaseFor(kPowerOffHoldMs)) {
       return kAccountRejected;
     }
-    if (M5.BtnC.wasClicked()) {
-      // C short press confirms the highlighted account; A/B only cycle.
+    // A confirms the highlighted account as on every other screen; B advances
+    // and C steps back. C hold was already handled as power-off above.
+    const PressResult confirmPress = applyButton(0, M5.BtnA.wasClicked());
+    if (confirmPress == PressResult::Confirm) {
       return static_cast<int>(index);
     }
-
-    bool changed = false;
-    if (M5.BtnA.wasClicked()) {
-      index = (index + 1) % names.size();
-      changed = true;
-    }
-    if (M5.BtnB.wasClicked()) {
-      index = (index + names.size() - 1) % names.size();
-      changed = true;
-    }
+    bool changed = confirmPress == PressResult::Changed;
+    changed = applyButton(1, M5.BtnB.wasClicked()) == PressResult::Changed || changed;
+    changed = applyButton(2, M5.BtnC.wasClicked()) == PressResult::Changed || changed;
     if (changed || remainingSecond != lastShownSecond) {
       char footer[48];
-      std::snprintf(footer, sizeof(footer), "A=Next B=Prev C=OK %lus",
+      std::snprintf(footer, sizeof(footer), "A=OK B=Next C=Prev %lus",
                     static_cast<unsigned long>(remainingSecond));
       char heading[48];
       std::snprintf(heading, sizeof(heading), "Select account %u/%u",

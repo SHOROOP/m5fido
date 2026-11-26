@@ -456,6 +456,14 @@ void test_frame_single_init(void) {
   assertSameBytes(payload, assembler.payload());
 }
 
+void test_keepalive_is_framed_as_ctap_ble_message(void) {
+  // Windows rejected the old raw `82 02` notification as a malformed first
+  // packet. KEEPALIVE is a CTAP BLE command and must use the normal 3-byte
+  // initiating-frame header: 0x82 | length 0x0001 | status 0x02.
+  const util::Bytes expected = {0x82, 0x00, 0x01, 0x02};
+  assertSameBytes(expected, fido_ble::frameKeepalive(0x02, 20));
+}
+
 void test_frame_multi_fragment(void) {
   const util::Bytes payload = patternedBytes(700, 7, 1);
   const size_t frameSize = 20;
@@ -1861,7 +1869,7 @@ void test_makecredential_uv_bit_stays_clear_without_verification(void) {
   TEST_ASSERT_EQUAL_UINT8(0, data.flags & 0x04);  // UV stays clear.
 }
 
-void test_makecredential_nonresident(void) {
+void test_makecredential_always_resident(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
   storage::CredentialStore store(crypto, backend);
@@ -1880,9 +1888,13 @@ void test_makecredential_nonresident(void) {
   const ParsedAuthData data = parseAuthData(att.authData);
   TEST_ASSERT_TRUE((data.flags & 0x40) != 0);  // AT is set even when rk=false.
 
-  // The non-discoverable credential is entirely self-contained and bound to
-  // this RP: no record was saved, yet the ID unwraps to the generated key.
-  assertNoCredentials(store);
+  // Every credential is stored as discoverable even when the client did not
+  // ask for rk: clients such as Windows omit allowList on some sites. The ID
+  // still unwraps to the generated key.
+  std::vector<storage::CredentialRecord> records;
+  TEST_ASSERT_TRUE(store.findByRpId("example.com", records));
+  TEST_ASSERT_EQUAL_size_t(1, records.size());
+  TEST_ASSERT_TRUE(records[0].discoverable);
   util::Bytes privateKey;
   TEST_ASSERT_TRUE(store.unwrapCredentialId(spanOf(data.credentialId),
                                             spanOf(data.rpIdHash), privateKey));
@@ -1996,7 +2008,11 @@ void test_makecredential_exclude_list(void) {
       static_cast<int>(ctap::Status::OK),
       static_cast<int>(
           otherAuthenticator.makeCredential(request, nextResponse)));
-  assertNoCredentials(store);
+  // Both successful registrations are now discoverable, even though the
+  // request did not set rk.
+  std::vector<storage::CredentialRecord> records;
+  TEST_ASSERT_TRUE(store.findByRpId("example.com", records));
+  TEST_ASSERT_EQUAL_size_t(2, records.size());
 }
 
 void test_makecredential_unsupported_alg(void) {
@@ -2271,7 +2287,9 @@ void test_getassertion_multiple_accounts(void) {
   TEST_ASSERT_TRUE(store.save(bob));
 
   ui::FakeUi ui;
-  ui.selection = 1;  // The user picks the second listed account first.
+  // No active choice: both credentials stay in the sequence and are fetched
+  // with getNextAssertion. An explicit choice is covered by the test below.
+  ui.selection = ui::M5Ui::kAccountRejected;
   fido2::Authenticator authenticator(crypto, store, ui);
   ctap::GetAssertionRequest request = baseGetAssertionRequest();
 
@@ -2289,27 +2307,26 @@ void test_getassertion_multiple_accounts(void) {
   const ParsedAssertion parsedFirst = parseAssertion(first);
   TEST_ASSERT_TRUE(parsedFirst.hasNumberOfCredentials);
   TEST_ASSERT_EQUAL_UINT64(2, parsedFirst.numberOfCredentials);
-  TEST_ASSERT_TRUE(parsedFirst.hasUserSelected);
-  TEST_ASSERT_TRUE(parsedFirst.userSelected);
-  assertSameBytes(idB, parsedFirst.credentialId);
-  TEST_ASSERT_EQUAL_STRING("bob", parsedFirst.userName.c_str());
+  TEST_ASSERT_FALSE(parsedFirst.hasUserSelected);
+  assertSameBytes(idA, parsedFirst.credentialId);
+  TEST_ASSERT_EQUAL_STRING("alice", parsedFirst.userName.c_str());
   TEST_ASSERT_EQUAL_UINT32(
-      4, parseAssertionAuthData(parsedFirst.authData).signCount);
-  assertAssertionSignature(crypto, keyB, request, parsedFirst);
+      8, parseAssertionAuthData(parsedFirst.authData).signCount);
+  assertAssertionSignature(crypto, keyA, request, parsedFirst);
 
   util::Bytes second;
   TEST_ASSERT_EQUAL_INT(
       static_cast<int>(ctap::Status::OK),
       static_cast<int>(authenticator.getNextAssertion(second)));
   const ParsedAssertion parsedSecond = parseAssertion(second);
-  assertSameBytes(idA, parsedSecond.credentialId);
-  TEST_ASSERT_EQUAL_STRING("alice", parsedSecond.userName.c_str());
+  assertSameBytes(idB, parsedSecond.credentialId);
+  TEST_ASSERT_EQUAL_STRING("bob", parsedSecond.userName.c_str());
   TEST_ASSERT_TRUE(parsedSecond.hasNumberOfCredentials);
   TEST_ASSERT_EQUAL_UINT64(2, parsedSecond.numberOfCredentials);
-  TEST_ASSERT_TRUE(parsedSecond.userSelected);
+  TEST_ASSERT_FALSE(parsedSecond.hasUserSelected);
   TEST_ASSERT_EQUAL_UINT32(
-      8, parseAssertionAuthData(parsedSecond.authData).signCount);
-  assertAssertionSignature(crypto, keyA, request, parsedSecond);
+      4, parseAssertionAuthData(parsedSecond.authData).signCount);
+  assertAssertionSignature(crypto, keyB, request, parsedSecond);
   TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
                         static_cast<int>(ui.lastPrompt));
   // A second, independent confirmation was required for getNextAssertion.
@@ -2525,7 +2542,7 @@ void test_getassertion_user_selected_reflects_selection(void) {
       static_cast<int>(ctap::Status::OK),
       static_cast<int>(selected.getAssertion(request, selectedResponse)));
   const ParsedAssertion selectedParsed = parseAssertion(selectedResponse);
-  TEST_ASSERT_TRUE(selectedParsed.hasNumberOfCredentials);
+  TEST_ASSERT_FALSE(selectedParsed.hasNumberOfCredentials);
   TEST_ASSERT_TRUE(selectedParsed.hasUserSelected);
   TEST_ASSERT_TRUE(selectedParsed.userSelected);
 }
@@ -3484,8 +3501,9 @@ void test_getassertion_failed_reauth_clears_pending(void) {
       static_cast<int>(ctap::Status::OK),
       static_cast<int>(authenticator.getAssertion(request, response)));
   const ParsedAssertion first = parseAssertion(response);
-  TEST_ASSERT_TRUE(first.hasNumberOfCredentials);
-  TEST_ASSERT_EQUAL_UINT64(2, first.numberOfCredentials);
+  // FakeUi's default is an explicit choice of the first account, so only one
+  // assertion is issued and no getNextAssertion sequence is left behind.
+  TEST_ASSERT_FALSE(first.hasNumberOfCredentials);
 
   // A failed re-authentication must discard the stale sequence.
   request.pinUvAuthParam[0] ^= 0x01;
@@ -3585,6 +3603,15 @@ void test_ui_timeout_and_cancel(void) {
   TEST_ASSERT_EQUAL_INT(0, ui.approvals);
 }
 
+void test_account_button_map(void) {
+  // All screens confirm with A. On the account picker B moves forward and C
+  // moves back; C hold remains the separate power-off gesture.
+  TEST_ASSERT_TRUE(ui::accountButton(0) == ui::AccountButton::Confirm);
+  TEST_ASSERT_TRUE(ui::accountButton(1) == ui::AccountButton::Next);
+  TEST_ASSERT_TRUE(ui::accountButton(2) == ui::AccountButton::Previous);
+  TEST_ASSERT_TRUE(ui::accountButton(3) == ui::AccountButton::None);
+}
+
 void test_ui_select_account_index_convention(void) {
   // Named negative codes let the UI report cancel/timeout without returning a
   // plausible-looking account index. Callers only accept >= 0.
@@ -3620,6 +3647,13 @@ void test_ui_select_account_index_convention(void) {
   TEST_ASSERT_EQUAL_UINT8_ARRAY(idB.data(), chosen.credentialId.data(), idB.size());
   TEST_ASSERT_TRUE(chosen.hasUserSelected);
   TEST_ASSERT_TRUE(chosen.userSelected);
+  // An explicit UI choice selects one credential. The host must not be told
+  // that more assertions follow, or it will call getNextAssertion for every
+  // other account and prompt the user again for each one.
+  TEST_ASSERT_FALSE(chosen.hasNumberOfCredentials);
+  util::Bytes noNext;
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::NOT_ALLOWED),
+                       static_cast<int>(selected.getNextAssertion(noNext)));
 
   // Either negative code means "no choice": the first credential stays first
   // and no userSelected flag is asserted on the wire.
@@ -3651,6 +3685,7 @@ int main(int, char **) {
   RUN_TEST(test_cbor_writer_overflow);
   RUN_TEST(test_cbor_bool_and_null);
   RUN_TEST(test_frame_single_init);
+  RUN_TEST(test_keepalive_is_framed_as_ctap_ble_message);
   RUN_TEST(test_frame_multi_fragment);
   RUN_TEST(test_frame_seq_wrap);
   RUN_TEST(test_frame_reject_oversize);
@@ -3679,7 +3714,7 @@ int main(int, char **) {
   RUN_TEST(test_dispatch_rejects_deep_key_agreement);
   RUN_TEST(test_makecredential_resident);
   RUN_TEST(test_makecredential_uv_bit_stays_clear_without_verification);
-  RUN_TEST(test_makecredential_nonresident);
+  RUN_TEST(test_makecredential_always_resident);
   RUN_TEST(test_makecredential_exclude_list);
   RUN_TEST(test_makecredential_unsupported_alg);
   RUN_TEST(test_makecredential_rejected_by_user);
@@ -3708,6 +3743,7 @@ int main(int, char **) {
   RUN_TEST(test_clientpin_protocol_omitted_defaults_to_1);
   RUN_TEST(test_getassertion_failed_reauth_clears_pending);
   RUN_TEST(test_ui_timeout_and_cancel);
+  RUN_TEST(test_account_button_map);
   RUN_TEST(test_ui_select_account_index_convention);
   return UNITY_END();
 }

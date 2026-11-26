@@ -39,9 +39,9 @@ class FidoBle {
   // fragment is passed here separately.
   void notifyFrame(util::ByteSpan frame);
 
-  // Kept for API compatibility with M5Ui. Intentionally a no-op: Windows
-  // rejects a 2-byte `0x82 || status` frame received before the response's
-  // initiating frame, so emitting one prevents any user confirmation.
+  // Sends a framed `0x82 || status` KEEPALIVE while a CTAP request is being
+  // processed. M5Ui calls this from its blocking confirmation loop; calls
+  // outside request processing are ignored.
   void sendKeepalive(uint8_t status);
 
  private:
@@ -52,8 +52,7 @@ class FidoBle {
 };
 
 // Returns the most recently constructed live FidoBle, or nullptr. Intended for
-// Task 11's M5Ui calls activeInstance()->sendKeepalive(0x02) from its blocking
-// confirmation loop; the call is currently a no-op for Windows compatibility.
+// Task 11's M5Ui: activeInstance()->sendKeepalive(0x01 / 0x02).
 FidoBle* activeInstance();
 
 }  // namespace fido_ble

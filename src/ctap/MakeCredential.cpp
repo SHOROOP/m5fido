@@ -127,21 +127,20 @@ ctap::Status Authenticator::makeCredential(
     return ctap::Status::INVALID_PARAMETER;
   }
 
-  // Discoverable credentials are the only ones persisted; non-discoverable
-  // credentials travel entirely inside their RP-bound credential ID.
-  if (request.rk) {
-    storage::CredentialRecord record;
-    record.credentialId = credentialId;
-    record.privateKey = privateKey;
-    record.rpId = request.rpId;
-    record.userName = request.userName;
-    record.userDisplayName = request.userDisplayName;
-    record.userId = request.userId;
-    record.signCount = 0;
-    record.discoverable = true;
-    if (!store_.save(record)) {
-      return ctap::Status::KEY_STORE_FULL;
-    }
+  // Persist every credential as discoverable, even when the client did not
+  // request rk. Windows issues getAssertion without allowList on some sites;
+  // without a resident record such a request cannot be satisfied.
+  storage::CredentialRecord record;
+  record.credentialId = credentialId;
+  record.privateKey = privateKey;
+  record.rpId = request.rpId;
+  record.userName = request.userName;
+  record.userDisplayName = request.userDisplayName;
+  record.userId = request.userId;
+  record.signCount = 0;
+  record.discoverable = true;
+  if (!store_.save(record)) {
+    return ctap::Status::KEY_STORE_FULL;
   }
 
   // authenticatorData: rpIdHash || flags || signCount || aaguid ||

@@ -18,19 +18,23 @@ FIDO BLE GATT-транспортом. Хост — Chrome/Edge на Windows ил
   Point Length и Service Revision; фрагментация по спецификации FIDO BLE.
 - CTAP2: `getInfo`, `makeCredential`, `getAssertion`, `getNextAssertion`,
   `clientPIN`, `reset`, `selection` (0x0B) и `cancel`, а также транспортный
-  `PING`/`CANCEL` (KEEPALIVE подавлен — см. ограничения).
-- ES256 (`alg = -7`), подтверждение физической кнопкой A, отмена кнопкой B,
-  тайм-аут подтверждения 30 с с `CTAP2_ERR_USER_ACTION_TIMEOUT`.
-- Discoverable (`rk=true`) и обычные не-discoverable credentials: ключ последних
-  упакован в self-contained credential ID (AES-GCM), поэтому они не занимают NVS.
-- Несколько учётных записей на один RP ID с перебором через `getNextAssertion`.
+  `PING`/`KEEPALIVE`/`CANCEL`.
+- ES256 (`alg = -7`), подтверждение физической кнопкой A на всех экранах,
+  перебор аккаунтов B (вперёд) / C (назад), удержание B — отказ, удержание C —
+  выключение. Тайм-аут подтверждения 30 с с `CTAP2_ERR_USER_ACTION_TIMEOUT`.
+- Все credentials сохраняются как discoverable (даже если клиент не запросил
+  `rk=true`): это нужно клиентам, которые делают `getAssertion` без `allowList`.
+  Credential ID дополнительно содержит RP-привязку и AES-GCM-шифрованный ключ.
+- Несколько учётных записей на один RP ID. При явном выборе на устройстве
+  выдаётся только выбранная assertion (`userSelected=true`); без выбора доступен
+  перебор через `getNextAssertion`.
 - PIN/UV auth protocol 1 (`getPINRetries`, `getKeyAgreement`, `setPIN`,
   `changePIN`, `getPINToken`), 8 попыток до блокировки.
 - Учётные данные, PIN-состояние и device secret хранятся в NVS-пространстве
   `fido2` и переживают перезагрузку. При отказе NVS прошивка не запускает BLE
   (fail-closed), а не подменяет хранилище оперативной памятью.
-- Экран показывает RP ID / имя пользователя; хост ждёт ответа до нажатия A/B
-  (KEEPALIVE не отправляется — см. ограничения).
+- Экран показывает RP ID / имя пользователя; во время ожидания кнопки хост
+  получает корректно фрагментированные KEEPALIVE `PROCESSING` / `UPNEEDED`.
 
 ## Требования
 
@@ -60,7 +64,7 @@ python -m platformio run -e m5stack-stickc-plus2 -t erase
 
 ## Тесты
 
-Нативные тесты (62 теста, включая `test_dispatch_selection`) не требуют
+Нативные тесты (69 тестов, включая `test_dispatch_selection`) не требуют
 железной платы. На Windows перед запуском добавьте MinGW-w64 в `PATH`:
 
 ```powershell
@@ -139,30 +143,29 @@ python tools/ctap_probe.py "M5Stick FIDO2"   # или адрес BLE
 `20`, cmd `0x83`, status `0x00`, а в CBOR — `FIDO_2_0`, `ble` и `alg -7`.
 Выходной код 0 означает, что все проверки пройдены.
 
-В текущем окружении физического устройства нет: выполнялись только сборки,
-нативные тесты и `python -m py_compile tools/ctap_probe.py`. Smoke-тест на
-реальном BLE-устройстве и сценарии в браузере должны быть выполнены отдельно.
+На реальном M5Stick (COM5) проверены Registration и Authentication на
+`webauthn.me` и `webauthn.io` через Chrome/Windows с «Security key». Smoke-тест
+`bleak` и hardware self-test на устройстве не запускались; собираемость selftest
+и `python -m py_compile tools/ctap_probe.py` проверены.
 
 ## Ручной чек-лист WebAuthn (на реальном устройстве)
 
 1. Откройте `webauthn.me` (или `webauthn.io`) в Chrome на Windows/Android.
-2. Зарегистрируйте passkey с `rk=true` (discoverable credential), подтвердите
-   на экране кнопкой A. Проверьте, что показан RP ID, а запись появилась в NVS.
+2. Зарегистрируйте passkey, подтвердите на экране кнопкой A. Проверьте, что
+   показан RP ID, а запись появилась в NVS (все записи discoverable).
 3. Аутентифицируйтесь на том же сайте: экран показывает RP ID, кнопка A
-   подтверждает, B отклоняет, а по истечении 30 с приходит тайм-аут.
-4. Повторите регистрацию/аутентификацию с обычной (не-discoverable)
-   credential (`rk=false`): запись в NVS не создаётся, вход работает после
-   перезагрузки устройства.
-5. Зарегистрируйте две учётные записи для одного RP ID и проверьте перебор
-   через `getNextAssertion` / экран выбора аккаунта.
-6. Установите PIN через `clientPIN`, проверьте `changePIN`, верный и неверный
+   подтверждает, удержание B отклоняет, а по истечении 30 с приходит тайм-аут.
+4. На `webauthn.me` (`getAssertion` без `allowList`) зарегистрируйте две учётные
+   записи для одного RP ID: появится «Select account». B/C переключают, A
+   подтверждает; после выбора запрашивается только выбранная credential.
+5. Установите PIN через `clientPIN`, проверьте `changePIN`, верный и неверный
    PIN; после 8 неудачных попыток PIN блокируется до factory reset.
-7. Проверьте отмену: кнопка B и транспортный `CANCEL` (0xBE) прерывают операцию;
-   хост получает KEEPALIVE `PROCESSING` / `UPNEEDED`.
-8. Проверьте повторное подключение: после отключения advertising
+6. Проверьте отмену: удержание B и транспортный `CANCEL` (0xBE) прерывают
+   операцию; хост получает KEEPALIVE `PROCESSING` / `UPNEEDED`.
+7. Проверьте повторное подключение: после отключения advertising
    перезапускается, PING и WebAuthn работают снова.
-9. **Эти пункты не выполнялись в среде разработки** — для них нужно реальное
-   устройство и браузер.
+8. Пункты 1–4 и 7 проверены на Windows/Chrome и реальном устройстве; PIN-поток
+   (пункт 5) и hardware self-test остаются непроверенными на железе.
 
 ## Структура проекта
 
@@ -190,13 +193,20 @@ python tools/ctap_probe.py "M5Stick FIDO2"   # или адрес BLE
   CTAP 2.0 `getPINToken` (0x05). Нет отдельного экрана согласия для
   `getPINToken` и кода `PIN_AUTH_BLOCKED` (блокировка возвращается как
   `PIN_BLOCKED`).
-- KEEPALIVE-уведомления (`0x82 || status`) подавлены: Windows отвергает такой
-  двухбайтовый кадр как первый кадр ответа (`FirstPacket`, `0x8007000D`), из-за
-  чего подтверждение кнопкой никогда не наступало. Клиент ожидает ответ до
-  30-секундного тайм-аута прошивки.
-- Обычные (не-resident) credentials находятся только по `allowCredentials`.
-  Сайты, которые делают `getAssertion` без списка (например, webauthn.me
-  «Authenticate»), требуют зарегистрировать credential с `rk=true`.
+- KEEPALIVE — это полноценный CTAP BLE-кадр (`0x82 00 01 <status>`). Раньше
+  отправлялись два байта `82 <status>`, которые Windows отвергал как битый
+  первый пакет (`FirstPacket`, `0x8007000D`); сейчас фрагментация корректна и
+  хост дожидается нажатия кнопки, не отключаясь через 10 с.
+- Флаг `rk` в `makeCredential` игнорируется: все записи занимают NVS
+  (максимум 25). Это изменение политики относительно CTAP-спецификации,
+  сделанное для работы сайтов без `allowCredentials`. Старые non-resident
+  credentials, записанные прежней прошивкой, по-прежнему находятся по ID, но
+  недоступны для `getAssertion` без `allowList` — их нужно перерегистрировать.
+- Выбор аккаунта на устройстве показывается, если найдено несколько
+  discoverable credentials (включая `getAssertion` без `allowList`, например
+  webauthn.me). Если браузер заранее передал один ID в `allowList`
+  (webauthn.io), прошивка не предлагает альтернативу: подписать другим ключом
+  нельзя, сайт отвергнет assertion.
 - Поддерживаются только Chrome/Edge на Windows и Chrome на Android.
   macOS/iOS не поддерживаются: браузеры этих платформ не используют стандартный
   FIDO BLE-транспорт.

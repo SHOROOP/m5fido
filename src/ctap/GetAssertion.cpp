@@ -165,9 +165,11 @@ ctap::Status Authenticator::getAssertion(
     }
   }
 
-  // Multiple accounts for one RP are enumerated through getNextAssertion.
-  // Let the UI present the choice once and put the selected account first;
-  // every issued response reports how many assertions follow.
+  // Multiple accounts for one RP are offered to the user once. When the user
+  // makes an explicit choice, only that credential is issued: telling the host
+  // that more assertions follow would make it call getNextAssertion for every
+  // other account and ask for another button press each time. Without a choice
+  // (timeout/cancel), all candidates remain available via getNextAssertion.
   const size_t total = pendingAssertions_.size();
   if (total > 1) {
     std::vector<std::string> names;
@@ -186,6 +188,7 @@ ctap::Status Authenticator::getAssertion(
                     pendingAssertions_.begin() + selection,
                     pendingAssertions_.end());
       }
+      pendingAssertions_.resize(1);
     }
   }
 
@@ -270,7 +273,9 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
     }
 
     const bool multiple = pendingAssertions_.size() > 1;
-    const bool userSelected = multiple && pendingUserSelected_;
+    // A real UI choice remains reportable even after the candidate list has
+    // been narrowed to the selected credential.
+    const bool userSelected = pendingUserSelected_;
     size_t fields = 3;  // credential, authData, signature
     if (candidate.discoverable) {
       ++fields;

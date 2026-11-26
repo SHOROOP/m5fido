@@ -12,10 +12,10 @@ namespace ui {
 // this header can also be included by the native contract tests.
 //
 // Button map (shared by every blocking screen):
-//   A short : confirm / highlight the next account
-//   B short : reject / highlight the previous account
+//   A short : confirm (including the highlighted account)
+//   B short : next account on the selection screen; reject on a prompt
 //   B hold  : reject while selecting an account
-//   C short : confirm the highlighted account (selection screen only)
+//   C short : previous account on the selection screen
 //   C hold  : power off by pulling HOLD (GPIO 4) LOW; it stays HIGH otherwise
 // No screen ever approves automatically: rejection and the 30 s millis()
 // timeout are distinct, fail-closed outcomes.

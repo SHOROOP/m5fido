@@ -134,4 +134,10 @@ util::Bytes splitFrame(uint8_t cmd, util::ByteSpan payload, size_t frameSize) {
   return frames;
 }
 
+util::Bytes frameKeepalive(uint8_t status, size_t frameSize) {
+  const uint8_t payload[1] = {status};
+  return splitFrame(CMD_KEEPALIVE, util::ByteSpan(payload, sizeof(payload)),
+                    frameSize);
+}
+
 }  // namespace fido_ble

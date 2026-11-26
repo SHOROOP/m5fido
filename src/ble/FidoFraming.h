@@ -70,4 +70,9 @@ class FrameAssembler {
 // MAX_MESSAGE_SIZE or if `frameSize` is outside those bounds.
 util::Bytes splitFrame(uint8_t cmd, util::ByteSpan payload, size_t frameSize);
 
+// Frames one KEEPALIVE status byte as a complete CTAP BLE message. KEEPALIVE
+// uses the same initiating-frame header as every other CTAP command; sending
+// the raw two bytes `0x82 || status` is malformed and is rejected by Windows.
+util::Bytes frameKeepalive(uint8_t status, size_t frameSize);
+
 }  // namespace fido_ble
