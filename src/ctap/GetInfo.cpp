@@ -51,7 +51,11 @@ Status encodeGetInfo(util::Bytes& response) {
   if (!writer.writeText(ascii("up", 2)) || !writer.writeBool(true)) {
     return Status::INVALID_PARAMETER;
   }
-  if (!writer.writeText(ascii("uv", 2)) || !writer.writeBool(true)) {
+  // No built-in UV method exists: PIN is handled through clientPIN, and
+  // Windows treats uv=true as an invitation to run its PIN/UV flow (which it
+  // caches across pairings). Advertising false lets cross-platform clients use
+  // the button-only UP flow while PIN commands remain available on request.
+  if (!writer.writeText(ascii("uv", 2)) || !writer.writeBool(false)) {
     return Status::INVALID_PARAMETER;
   }
   if (!writer.writeText(ascii("clientPin", 9)) || !writer.writeBool(true)) {

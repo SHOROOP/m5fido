@@ -975,6 +975,96 @@ void test_dev_secret_length_rejected(void) {
   TEST_ASSERT_FALSE(store.verifyPin(spanOf(key)));
 }
 
+void test_dispatch_getinfo_bare_command(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  // Chrome encodes parameterless CTAP2 commands as a bare CBOR uint.
+  const util::Bytes request = {0x04};
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(
+          ctap::dispatch(spanOf(request), response, authenticator)));
+  TEST_ASSERT_TRUE(response.size() > 0);
+}
+
+void test_getinfo_uv_option_is_false(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  const util::Bytes request = requestWithCommand(0x04, util::Bytes{0xA0});
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(
+          ctap::dispatch(spanOf(request), response, authenticator)));
+
+  cbor::Reader reader(spanOf(response));
+  cbor::Type type = cbor::Type::Null;
+  size_t count = 0;
+  TEST_ASSERT_TRUE(reader.next(type));
+  TEST_ASSERT_TRUE(reader.enterMap(count));
+  bool foundUv = false;
+  for (size_t i = 0; i < count; ++i) {
+    uint64_t key = 0;
+    TEST_ASSERT_TRUE(reader.next(type));
+    TEST_ASSERT_TRUE(reader.readUint(key));
+    if (key != 0x04) {
+      TEST_ASSERT_TRUE(reader.next(type));
+      TEST_ASSERT_TRUE(reader.skip());
+      continue;
+    }
+    TEST_ASSERT_TRUE(reader.next(type));
+    assertType(cbor::Type::Map, type);
+    size_t options = 0;
+    TEST_ASSERT_TRUE(reader.enterMap(options));
+    for (size_t j = 0; j < options; ++j) {
+      TEST_ASSERT_TRUE(reader.next(type));
+      util::ByteSpan name;
+      TEST_ASSERT_TRUE(reader.readText(name));
+      TEST_ASSERT_TRUE(reader.next(type));
+      if (textString(name) == "uv") {
+        bool value = true;
+        TEST_ASSERT_TRUE(reader.readBool(value));
+        TEST_ASSERT_FALSE(value);
+        foundUv = true;
+      } else {
+        TEST_ASSERT_TRUE(reader.skip());
+      }
+    }
+  }
+  TEST_ASSERT_TRUE(reader.done());
+  TEST_ASSERT_TRUE(foundUv);
+}
+
+void test_dispatch_command_prefix_clientpin(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  // Windows BLE sends the CTAP command byte before the parameters map:
+  // 0x06 || {1: pinUvAuthProtocol=1, 2: getKeyAgreement}.
+  const util::Bytes request = {0x06, 0xA2, 0x01, 0x01, 0x02, 0x02};
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(
+          ctap::dispatch(spanOf(request), response, authenticator)));
+  TEST_ASSERT_TRUE(response.size() > 0);
+}
+
 void test_dispatch_getinfo(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -1599,6 +1689,37 @@ void test_dispatch_rejects_malformed_algorithms(void) {
       static_cast<int>(ctap::dispatch(
           spanOf(requestWithCommand(0x01, withEs256)), response,
           authenticator)));
+  TEST_ASSERT_EQUAL_INT(1, authenticator.makeCredentialCalls);
+  TEST_ASSERT_EQUAL_size_t(1, authenticator.algorithms.size());
+  TEST_ASSERT_EQUAL_INT64(-7, authenticator.algorithms[0]);
+}
+
+void test_dispatch_makecredential_windows_pin_key_order(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  CountingAuthenticator authenticator(crypto, store, ui);
+
+  uint8_t validBuf[64];
+  cbor::Writer valid(validBuf, sizeof(validBuf));
+  TEST_ASSERT_TRUE(valid.beginArray(1));
+  TEST_ASSERT_TRUE(valid.beginMap(1));
+  TEST_ASSERT_TRUE(valid.writeText(textSpan("alg")));
+  TEST_ASSERT_TRUE(valid.writeInt(-7));
+
+  // Windows encodes pinUvAuthParam under 0x08 and pinUvAuthProtocol under 0x09,
+  // unlike the older 0x09/0x0A layout. An empty PIN auth must still parse.
+  util::Bytes params = makeCredentialParams(encodedFrom(valid));
+  params[0] = 0xA6;
+  params.insert(params.end(), {0x08, 0x40, 0x09, 0x01});
+
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x01, params)), response, authenticator)));
   TEST_ASSERT_EQUAL_INT(1, authenticator.makeCredentialCalls);
   TEST_ASSERT_EQUAL_size_t(1, authenticator.algorithms.size());
   TEST_ASSERT_EQUAL_INT64(-7, authenticator.algorithms[0]);
@@ -2830,9 +2951,32 @@ void test_clientpin_get_retries(void) {
       static_cast<int>(ctap::Status::OK),
       static_cast<int>(
           sendClientPin(authenticator, pinParams(0x01), response)));
-  uint64_t retries = 0;
+  uint64_t retries = 8;
   TEST_ASSERT_TRUE(findUintValue(response, 0x03, retries));
-  TEST_ASSERT_EQUAL_UINT64(8, retries);
+  // CTAP2 reports zero retries when no PIN is set so clients offer to create
+  // one instead of asking for an existing PIN that cannot possibly match.
+  TEST_ASSERT_EQUAL_UINT64(0, retries);
+}
+
+void test_clientpin_get_uv_retries(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  // Windows probes getUVRetries (0x07) after getKeyAgreement even for a
+  // FIDO_2_0 authenticator that advertises the uv option. It must receive a
+  // valid CBOR map instead of CTAP2_ERR_INVALID_PARAMETER.
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(
+          sendClientPin(authenticator, pinParams(0x07), response)));
+  uint64_t retries = 1;
+  TEST_ASSERT_TRUE(findUintValue(response, 0x03, retries));
+  TEST_ASSERT_EQUAL_UINT64(0, retries);
 }
 
 void test_clientpin_set_and_get_token(void) {
@@ -3522,6 +3666,10 @@ int main(int, char **) {
   RUN_TEST(test_credential_id_rp_binding);
   RUN_TEST(test_pin_persist_failure_fails_closed);
   RUN_TEST(test_dev_secret_length_rejected);
+  RUN_TEST(test_dispatch_getinfo_bare_command);
+  RUN_TEST(test_getinfo_uv_option_is_false);
+  RUN_TEST(test_dispatch_command_prefix_clientpin);
+  RUN_TEST(test_dispatch_makecredential_windows_pin_key_order);
   RUN_TEST(test_dispatch_getinfo);
   RUN_TEST(test_dispatch_selection);
   RUN_TEST(test_dispatch_unknown_command);
@@ -3545,6 +3693,7 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_failure_preserves_counter_and_pending);
   RUN_TEST(test_getassertion_user_selected_reflects_selection);
   RUN_TEST(test_clientpin_get_retries);
+  RUN_TEST(test_clientpin_get_uv_retries);
   RUN_TEST(test_clientpin_set_and_get_token);
   RUN_TEST(test_clientpin_wrong_pin_invalid);
   RUN_TEST(test_clientpin_blocked);

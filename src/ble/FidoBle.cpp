@@ -30,7 +30,6 @@ constexpr char kStatusUuid[] = "F1D0FFF2-DEAA-ECEE-B42F-C9BA7ED623BB";
 constexpr char kLengthUuid[] = "F1D0FFF3-DEAA-ECEE-B42F-C9BA7ED623BB";
 constexpr char kRevisionUuid[] = "F1D0FFF4-DEAA-ECEE-B42F-C9BA7ED623BB";
 
-constexpr uint8_t kKeepaliveProcessing = 0x01;
 constexpr size_t kMaxQueuedRequests = 4;
 constexpr size_t kDefaultFragmentSize = 20;  // ATT_MTU 23 minus 3 bytes.
 constexpr uint16_t kRequestedMtu = 517;      // 514-byte ATT payload, > 512.
@@ -295,7 +294,9 @@ void FidoBle::loop() {
       std::lock_guard<std::mutex> lock(impl_->stateMutex);
       impl_->keepaliveActive = true;
     }
-    sendKeepalive(kKeepaliveProcessing);
+    // No KEEPALIVE before the reply: some clients treat the first notification
+    // as the response's initiating frame and reject a KEEPALIVE there. The UI
+    // emits KEEPALIVEs while a user-presence prompt is pending.
 
     util::Bytes response;
     const ctap::Status status = ctap::dispatch(
@@ -344,14 +345,11 @@ void FidoBle::notifyFrame(util::ByteSpan frame) {
 }
 
 void FidoBle::sendKeepalive(uint8_t status) {
-  {
-    std::lock_guard<std::mutex> lock(impl_->stateMutex);
-    if (!impl_->keepaliveActive) {
-      return;
-    }
-  }
-  const uint8_t frame[2] = {CMD_KEEPALIVE, status};
-  notifyFrame(util::ByteSpan(frame, sizeof(frame)));
+  (void)status;
+  // Windows' CTAP BLE stack rejects a 2-byte KEEPALIVE arriving before the
+  // response's initiating frame (ERROR_INVALID_DATA / "FirstPacket"), so no
+  // button prompt can ever complete. While this client is supported, suppress
+  // KEEPALIVEs: Windows waits for the response instead of timing out.
 }
 
 FidoBle* activeInstance() { return g_activeInstance; }

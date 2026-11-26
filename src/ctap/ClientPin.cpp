@@ -213,7 +213,21 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
       uint8_t buffer[16];
       Writer writer(buffer, sizeof(buffer));
       if (!writer.beginMap(1) || !writer.writeUint(0x03) ||
-          !writer.writeUint(store_.pinRetries())) {
+          !writer.writeUint(store_.pinSet() ? store_.pinRetries() : 0)) {
+        return ctap::Status::INVALID_PARAMETER;
+      }
+      const util::ByteSpan encoded = writer.result();
+      response.assign(encoded.data, encoded.data + encoded.size);
+      return ctap::Status::OK;
+    }
+    case 0x07: {  // getUVRetries (CTAP 2.1 probe from Windows) -> {0x03: 0}
+      // This authenticator has no built-in UV method; UV is performed with a
+      // PIN via the clientPIN commands. Report zero UV retries so clients fall
+      // back to the PIN flow instead of aborting on INVALID_PARAMETER.
+      uint8_t buffer[16];
+      Writer writer(buffer, sizeof(buffer));
+      if (!writer.beginMap(1) || !writer.writeUint(0x03) ||
+          !writer.writeUint(0)) {
         return ctap::Status::INVALID_PARAMETER;
       }
       const util::ByteSpan encoded = writer.result();

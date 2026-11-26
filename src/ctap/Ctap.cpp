@@ -362,13 +362,57 @@ Status parseMakeCredential(Reader& reader, MakeCredentialRequest& request) {
         status = parseOptionFlags(reader, request.rk, request.uv, request.up);
         break;
       case 0x08:
-        status = readUint8Value(reader, request.attestation);
+        if (!reader.next(type)) return Status::INVALID_CBOR;
+        // CTAP 2.1 and Windows put pinUvAuthParam here; older CTAP 2.0 clients
+        // put attestation here. Accept either representation.
+        if (type == Type::Bytes) {
+          util::ByteSpan span;
+          if (!reader.readBytes(span)) {
+            return Status::INVALID_CBOR;
+          }
+          request.pinUvAuthParam.assign(span.data, span.data + span.size);
+        } else if (type == Type::Uint) {
+          uint64_t value = 0;
+          if (!reader.readUint(value) || value > 0xFF) {
+            return Status::INVALID_CBOR;
+          }
+          request.attestation = static_cast<uint8_t>(value);
+        } else if (!reader.skip()) {
+          return Status::INVALID_CBOR;
+        }
         break;
       case 0x09:
-        status = readBytesValue(reader, request.pinUvAuthParam);
+        if (!reader.next(type)) return Status::INVALID_CBOR;
+        // Newer layout uses this for pinUvAuthProtocol; older one for
+        // pinUvAuthParam.
+        if (type == Type::Uint) {
+          uint64_t value = 0;
+          if (!reader.readUint(value) || value > 0xFF) {
+            return Status::INVALID_CBOR;
+          }
+          request.pinUvAuthProtocol = static_cast<uint8_t>(value);
+        } else if (type == Type::Bytes) {
+          util::ByteSpan span;
+          if (!reader.readBytes(span)) {
+            return Status::INVALID_CBOR;
+          }
+          request.pinUvAuthParam.assign(span.data, span.data + span.size);
+        } else if (!reader.skip()) {
+          return Status::INVALID_CBOR;
+        }
         break;
       case 0x0A:
-        status = readUint8Value(reader, request.pinUvAuthProtocol);
+        if (!reader.next(type)) return Status::INVALID_CBOR;
+        // Legacy CTAP 2.0 layout used this for pinUvAuthProtocol.
+        if (type == Type::Uint) {
+          uint64_t value = 0;
+          if (!reader.readUint(value) || value > 0xFF) {
+            return Status::INVALID_CBOR;
+          }
+          request.pinUvAuthProtocol = static_cast<uint8_t>(value);
+        } else if (!reader.skip()) {
+          return Status::INVALID_CBOR;
+        }
         break;
       default:
         status = skipValue(reader) ? Status::OK : Status::INVALID_CBOR;
@@ -500,8 +544,25 @@ Status parseClientPin(Reader& reader, ClientPinRequest& request) {
 // First pass: locate the command byte while validating the outer map.
 Status findCommand(util::ByteSpan request, Command& command, bool& found) {
   Reader reader(request);
+  Type type = Type::Null;
+  if (!reader.next(type)) {
+    return Status::INVALID_CBOR;
+  }
+
+  // CTAP2 encoders (including Chrome) send parameterless commands such as
+  // authenticatorGetInfo as a single bare CBOR uint instead of a map.
+  if (type == Type::Uint) {
+    uint64_t raw = 0;
+    if (!reader.readUint(raw) || raw > 0xFF || !reader.done()) {
+      return Status::INVALID_CBOR;
+    }
+    command = static_cast<Command>(static_cast<uint8_t>(raw));
+    found = true;
+    return Status::OK;
+  }
+
   size_t count = 0;
-  if (!enterMap(reader, count)) {
+  if (type != Type::Map || !reader.enterMap(count)) {
     return Status::INVALID_CBOR;
   }
   for (size_t i = 0; i < count; ++i) {
@@ -557,11 +618,53 @@ Status parseParams(util::ByteSpan request, Parse parse, bool& found) {
   return reader.done() ? Status::OK : Status::INVALID_CBOR;
 }
 
+// Windows' BLE stack prefixes CTAP requests with a one-byte command ID and
+// puts only the parameters into the following CBOR map, e.g. 0x06 || {1:1,
+// 2:2} instead of {1:6, 2:{1:1, 2:2}}. Normalize that form into the standard
+// CBOR command map before parsing.
+bool hasCommandPrefix(uint8_t value) {
+  switch (value) {
+    case 0x01:  // makeCredential
+    case 0x02:  // getAssertion
+    case 0x03:  // cancel
+    case 0x04:  // getInfo
+    case 0x06:  // clientPIN
+    case 0x07:  // reset
+    case 0x08:  // selection
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool normalizeCommandPrefix(util::ByteSpan request, util::Bytes& normalized) {
+  if (request.size < 2 || !hasCommandPrefix(request.data[0])) {
+    return false;
+  }
+  // The byte after the command must be a definite-length CBOR map (major 5).
+  if ((request.data[1] & 0xE0) != 0xA0) {
+    return false;
+  }
+  normalized.clear();
+  normalized.push_back(0xA2);  // map with two entries
+  normalized.push_back(0x01);  // command key
+  normalized.push_back(request.data[0]);
+  normalized.push_back(0x02);  // parameters key
+  normalized.insert(normalized.end(), request.data + 1,
+                    request.data + request.size);
+  return true;
+}
+
 }  // namespace
 
 Status dispatch(util::ByteSpan request, util::Bytes& response,
                 fido2::Authenticator& authenticator) {
   response.clear();
+
+  util::Bytes normalized;
+  if (normalizeCommandPrefix(request, normalized)) {
+    request = util::ByteSpan(normalized.data(), normalized.size());
+  }
 
   Command command = static_cast<Command>(0);
   bool haveCommand = false;

@@ -18,7 +18,7 @@ FIDO BLE GATT-транспортом. Хост — Chrome/Edge на Windows ил
   Point Length и Service Revision; фрагментация по спецификации FIDO BLE.
 - CTAP2: `getInfo`, `makeCredential`, `getAssertion`, `getNextAssertion`,
   `clientPIN`, `reset`, `selection` (0x0B) и `cancel`, а также транспортный
-  `PING`/`KEEPALIVE`/`CANCEL`.
+  `PING`/`CANCEL` (KEEPALIVE подавлен — см. ограничения).
 - ES256 (`alg = -7`), подтверждение физической кнопкой A, отмена кнопкой B,
   тайм-аут подтверждения 30 с с `CTAP2_ERR_USER_ACTION_TIMEOUT`.
 - Discoverable (`rk=true`) и обычные не-discoverable credentials: ключ последних
@@ -29,8 +29,8 @@ FIDO BLE GATT-транспортом. Хост — Chrome/Edge на Windows ил
 - Учётные данные, PIN-состояние и device secret хранятся в NVS-пространстве
   `fido2` и переживают перезагрузку. При отказе NVS прошивка не запускает BLE
   (fail-closed), а не подменяет хранилище оперативной памятью.
-- Экран показывает RP ID / имя пользователя; во время ожидания подтверждения
-  хост получает KEEPALIVE.
+- Экран показывает RP ID / имя пользователя; хост ждёт ответа до нажатия A/B
+  (KEEPALIVE не отправляется — см. ограничения).
 
 ## Требования
 
@@ -181,9 +181,22 @@ python tools/ctap_probe.py "M5Stick FIDO2"   # или адрес BLE
   secure boot; в этой прошивке они не включаются.
 - Объявляется только `FIDO_2_0`. CTAP 2.1 не поддерживается: нет
   `credentialManagement`, `config`, `largeBlobs`, `bioEnrollment`.
-- `clientPIN` не реализует субкоманду 0x09 (`uvCountSinceLastPinEntry`,
-  CTAP 2.1). Нет отдельного экрана согласия для `getPINToken` и кода
-  `PIN_AUTH_BLOCKED` (блокировка возвращается как `PIN_BLOCKED`).
+- `getInfo` объявляет `uv=false`: Windows не открывает свой PIN/UV-диалог и
+  работает в режиме подтверждения кнопкой (`up`). Команды `clientPIN`
+  реализованы, но Windows их не вызывает; PIN можно задать только другим
+  CTAP-клиентом.
+- `clientPIN` не реализует субкоманду 0x09
+  (`getPinUvAuthTokenUsingPinWithPermissions`, CTAP 2.1): поддерживается только
+  CTAP 2.0 `getPINToken` (0x05). Нет отдельного экрана согласия для
+  `getPINToken` и кода `PIN_AUTH_BLOCKED` (блокировка возвращается как
+  `PIN_BLOCKED`).
+- KEEPALIVE-уведомления (`0x82 || status`) подавлены: Windows отвергает такой
+  двухбайтовый кадр как первый кадр ответа (`FirstPacket`, `0x8007000D`), из-за
+  чего подтверждение кнопкой никогда не наступало. Клиент ожидает ответ до
+  30-секундного тайм-аута прошивки.
+- Обычные (не-resident) credentials находятся только по `allowCredentials`.
+  Сайты, которые делают `getAssertion` без списка (например, webauthn.me
+  «Authenticate»), требуют зарегистрировать credential с `rk=true`.
 - Поддерживаются только Chrome/Edge на Windows и Chrome на Android.
   macOS/iOS не поддерживаются: браузеры этих платформ не используют стандартный
   FIDO BLE-транспорт.
