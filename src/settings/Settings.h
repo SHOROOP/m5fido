@@ -62,6 +62,10 @@ class SettingsStore {
   Orientation load();
   bool save(Orientation value);
 
+  // Sound preference defaults to on when the key is missing or corrupt.
+  bool soundEnabled() const;
+  bool saveSoundEnabled(bool value);
+
  private:
   storage::StorageBackend& backend_;
   bool enabled_ = false;

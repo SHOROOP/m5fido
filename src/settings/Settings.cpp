@@ -5,6 +5,7 @@ namespace settings {
 namespace {
 
 constexpr char kOrientationKey[] = "uirot";
+constexpr char kSoundKey[] = "snd";
 constexpr uint32_t kNoticeDurationMs = 1500;
 constexpr size_t kAccountWindow = 4;
 
@@ -75,6 +76,25 @@ bool SettingsStore::save(Orientation value) {
   }
   const util::Bytes raw{rotationFor(value)};
   return backend_.write(kOrientationKey, util::ByteSpan(raw.data(), raw.size()));
+}
+
+bool SettingsStore::soundEnabled() const {
+  if (!enabled_) {
+    return true;
+  }
+  util::Bytes raw;
+  if (!backend_.read(kSoundKey, raw) || raw.size() != 1) {
+    return true;
+  }
+  return raw[0] != 0;
+}
+
+bool SettingsStore::saveSoundEnabled(bool value) {
+  if (!enabled_) {
+    return false;
+  }
+  const util::Bytes raw{static_cast<uint8_t>(value ? 1 : 0)};
+  return backend_.write(kSoundKey, util::ByteSpan(raw.data(), raw.size()));
 }
 
 void SettingsMenu::attach(SettingsStore& settings, AccountManager& accounts) {

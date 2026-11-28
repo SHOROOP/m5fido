@@ -4081,6 +4081,28 @@ void test_settings_store_roundtrip_and_invalid_values(void) {
   TEST_ASSERT_TRUE(store.load() == settings::Orientation::LandscapeA);
 }
 
+void test_settings_store_sound_defaults_on_and_roundtrip(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore store(backend);
+  TEST_ASSERT_TRUE(store.soundEnabled());
+  TEST_ASSERT_FALSE(store.saveSoundEnabled(false));
+
+  store.enable(true);
+  TEST_ASSERT_TRUE(store.soundEnabled());
+  TEST_ASSERT_TRUE(store.saveSoundEnabled(false));
+  util::Bytes raw;
+  TEST_ASSERT_TRUE(backend.read("snd", raw));
+  TEST_ASSERT_EQUAL_size_t(1, raw.size());
+  TEST_ASSERT_EQUAL_UINT8(0, raw[0]);
+  TEST_ASSERT_FALSE(store.soundEnabled());
+
+  TEST_ASSERT_TRUE(store.saveSoundEnabled(true));
+  TEST_ASSERT_TRUE(store.soundEnabled());
+  const util::Bytes corrupt{0x42};
+  TEST_ASSERT_TRUE(backend.write("snd", spanOf(corrupt)));
+  TEST_ASSERT_TRUE(store.soundEnabled());
+}
+
 void test_boot_logo_landscape_layout_matches_mockup(void) {
   const auto layout = ui::boot::layoutFor(240, 135);
   TEST_ASSERT_EQUAL_INT(86, layout.shield[0].x);
@@ -4604,6 +4626,7 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_card_rect_both_orientations);
   RUN_TEST(test_idle_body_has_no_ble_status_duplicate);
   RUN_TEST(test_settings_orientation_rotation_mapping);
+  RUN_TEST(test_settings_store_sound_defaults_on_and_roundtrip);
   RUN_TEST(test_settings_store_roundtrip_and_invalid_values);
   RUN_TEST(test_settings_menu_root_navigation);
   RUN_TEST(test_settings_menu_orientation_saves_and_applies);
