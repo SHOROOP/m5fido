@@ -123,10 +123,14 @@ ctap::Status Authenticator::reset() {
   return ctap::Status::OK;
 }
 
-void Authenticator::clearPendingAssertions() {
-  for (size_t i = 0; i < pendingAssertions_.size(); ++i) {
+void Authenticator::wipePendingAssertionsFrom(size_t first) {
+  for (size_t i = first; i < pendingAssertions_.size(); ++i) {
     util::secureClear(pendingAssertions_[i].privateKey);
   }
+}
+
+void Authenticator::clearPendingAssertions() {
+  wipePendingAssertionsFrom(0);
   pendingAssertions_.clear();
   pendingIndex_ = 0;
   pendingUserSelected_ = false;

@@ -323,10 +323,6 @@ void FidoBle::loop() {
   if (dropped) {
     Serial.println("BLE: request queue full, dropping frame");
   }
-  if (impl_->pairingFailed.exchange(false) && impl_->ui != nullptr) {
-    impl_->ui->showStatus("Pairing failed - re-pair");
-  }
-
   while (!pending.empty()) {
     const Request request = std::move(pending.front());
     pending.pop();
@@ -371,6 +367,11 @@ void FidoBle::loop() {
       const util::Bytes error = {ctap::statusCode(status)};
       sendResponse(CMD_ERROR, error);
     }
+  }
+  // Draw last: CTAP handlers use IdleGuard and would otherwise repaint over
+  // the pairing warning in the same loop iteration.
+  if (impl_->pairingFailed.exchange(false) && impl_->ui != nullptr) {
+    impl_->ui->showStatus("Pairing failed - re-pair");
   }
 }
 

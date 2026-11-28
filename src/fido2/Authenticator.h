@@ -64,6 +64,8 @@ class Authenticator {
  protected:
   // Zeroizes pending private keys and drops the stale assertion sequence.
   void clearPendingAssertions();
+  // Zeroizes pending keys from `first` onward before the caller drops them.
+  void wipePendingAssertionsFrom(size_t first);
   // One credential in the pending getNextAssertion sequence. Everything the
   // response needs is captured here because getNextAssertion takes no request.
   struct PendingAssertion {

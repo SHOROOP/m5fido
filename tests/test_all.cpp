@@ -1651,6 +1651,24 @@ class FailingSignCrypto : public crypto::FakeCrypto {
   }
 };
 
+// Probe the pending-assertion wipe used when the user picks one account.
+class PendingAssertionProbe : public fido2::Authenticator {
+ public:
+  using fido2::Authenticator::Authenticator;
+
+  void seedTwoKeys() {
+    pendingAssertions_.resize(2);
+    pendingAssertions_[0].privateKey.assign(32, 0x11);
+    pendingAssertions_[1].privateKey.assign(32, 0x22);
+  }
+
+  void wipeFrom(size_t first) { wipePendingAssertionsFrom(first); }
+
+  const util::Bytes& keyAt(size_t index) const {
+    return pendingAssertions_[index].privateKey;
+  }
+};
+
 struct ParsedAssertion {
   util::Bytes credentialId;
   std::string credentialType;
@@ -2330,6 +2348,26 @@ void test_reset_restores_idle_screen_after_confirmation(void) {
   TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::OK),
                         static_cast<int>(authenticator.reset()));
   TEST_ASSERT_EQUAL_UINT(1, ui.idleCalls);
+}
+
+void test_dropped_account_keys_are_zeroized(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  PendingAssertionProbe authenticator(crypto, store, ui);
+  authenticator.seedTwoKeys();
+  uint8_t* dropped = const_cast<uint8_t*>(authenticator.keyAt(1).data());
+
+  authenticator.wipeFrom(1);
+
+  TEST_ASSERT_EQUAL_size_t(32, authenticator.keyAt(0).size());
+  TEST_ASSERT_EQUAL_HEX8(0x11, authenticator.keyAt(0)[0]);
+  TEST_ASSERT_TRUE(authenticator.keyAt(1).empty());
+  for (size_t i = 0; i < 32; ++i) {
+    TEST_ASSERT_EQUAL_HEX8(0, dropped[i]);
+  }
 }
 
 void test_makecredential_sign_failure_does_not_save(void) {
@@ -4801,6 +4839,7 @@ int main(int, char **) {
   RUN_TEST(test_makecredential_rejection_restores_idle_screen);
   RUN_TEST(test_getassertion_account_picker_restores_idle_only_once);
   RUN_TEST(test_reset_restores_idle_screen_after_confirmation);
+  RUN_TEST(test_dropped_account_keys_are_zeroized);
   RUN_TEST(test_makecredential_sign_failure_does_not_save);
   RUN_TEST(test_makecredential_store_full);
   RUN_TEST(test_getassertion_by_allow_list);

@@ -188,6 +188,7 @@ ctap::Status Authenticator::getAssertion(
                     pendingAssertions_.begin() + selection,
                     pendingAssertions_.end());
       }
+      wipePendingAssertionsFrom(1);
       pendingAssertions_.resize(1);
     }
   }

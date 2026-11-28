@@ -153,6 +153,7 @@ bool cpDeriveSharedSecret(crypto::Crypto& crypto, util::ByteSpan localPriv,
     return false;
   }
   util::Bytes z;
+  util::SecureClearGuard clearZ(z);
   if (!crypto.ecdhP256(localPriv, cpSpan(platformPub), z) ||
       z.size() != kSharedSecretSize) {
     return false;
@@ -311,6 +312,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
       return ctap::Status::PIN_AUTH_INVALID;
     }
     util::Bytes padded;
+    util::SecureClearGuard clearPadded(padded);
     if (!crypto_.aes256CbcDecrypt(cpSpan(shared), cpSpan(request.newPinEnvelope),
                                   padded)) {
       return ctap::Status::PIN_AUTH_INVALID;
@@ -334,6 +336,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
     }
 
     util::Bytes currentHash;
+    util::SecureClearGuard clearCurrentHash(currentHash);
     if (!crypto_.aes256CbcDecrypt(cpSpan(shared), cpSpan(request.pinHashEnvelope),
                                   currentHash) ||
         currentHash.size() != 16) {
@@ -347,6 +350,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
     }
 
     util::Bytes padded;
+    util::SecureClearGuard clearPadded(padded);
     if (!crypto_.aes256CbcDecrypt(cpSpan(shared), cpSpan(request.newPinEnvelope),
                                   padded)) {
       return ctap::Status::PIN_AUTH_INVALID;
@@ -367,6 +371,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
   // getPINToken (0x05): request carries pinHashEnc under key 0x06. The CTAP
   // 2.0 subcommand has no pinUvAuthParam field; a present one is ignored.
   util::Bytes currentHash;
+  util::SecureClearGuard clearCurrentHash(currentHash);
   if (!crypto_.aes256CbcDecrypt(cpSpan(shared), cpSpan(request.pinHashEnvelope),
                                 currentHash) ||
       currentHash.size() != 16) {
