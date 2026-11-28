@@ -1,4 +1,5 @@
 #include "M5Ui.h"
+#include "BootLogo.h"
 #include "StatusFormat.h"
 
 #include <climits>
@@ -70,6 +71,56 @@ void drawBatteryIcon(int x, int y, int level, uint32_t color) {
   }
 }
 
+// M5GFX drawLine has no width argument; three offset passes give the mockup's
+// 3 px outline for both the shield and the key.
+void drawThickLine(int x0, int y0, int x1, int y1, uint32_t color) {
+  for (int pass = -1; pass <= 1; ++pass) {
+    M5.Display.drawLine(x0 + pass, y0 + pass, x1 + pass, y1 + pass, color);
+  }
+}
+
+void drawBootLogo() {
+  const ui::boot::Layout layout =
+      ui::boot::layoutFor(M5.Display.width(), M5.Display.height());
+  M5.Display.fillScreen(kBlack);
+
+  for (int i = 0; i < 6; ++i) {
+    const ui::boot::Point& from = layout.shield[i];
+    const ui::boot::Point& to = layout.shield[(i + 1) % 6];
+    drawThickLine(from.x, from.y, to.x, to.y, kBlue);
+  }
+  drawThickLine(layout.keyRoot.x, layout.keyRoot.y, layout.keyRoot.x,
+                layout.keyTipY, kBlue);
+  drawThickLine(layout.keyRoot.x, layout.keyToothY, layout.keyToothEndX,
+                layout.keyToothY, kBlue);
+
+  for (const ui::boot::Rect& ear : layout.ears) {
+    M5.Display.fillRect(ear.x, ear.y, ear.width, ear.height, kWhite);
+  }
+  M5.Display.fillRect(layout.head.x, layout.head.y, layout.head.width,
+                      layout.head.height, kWhite);
+  for (const ui::boot::Rect& cheek : layout.cheeks) {
+    M5.Display.fillRect(cheek.x, cheek.y, cheek.width, cheek.height, kWhite);
+  }
+  for (const ui::boot::Rect& eye : layout.eyes) {
+    M5.Display.fillRect(eye.x, eye.y, eye.width, eye.height, kBlue);
+  }
+  // The nose is a black cutout inside the white head.
+  M5.Display.fillRect(layout.nose.x, layout.nose.y, layout.nose.width,
+                      layout.nose.height, kBlack);
+
+  M5.Display.setTextSize(1);
+  M5.Display.setTextColor(kWhite, kBlack);
+  M5.Display.setCursor(
+      layout.name.centerX - M5.Display.textWidth("m5fido") / 2, layout.name.y);
+  M5.Display.print("m5fido");
+  M5.Display.setTextColor(kGreen, kBlack);
+  M5.Display.setCursor(
+      layout.caption.centerX - M5.Display.textWidth("SECURE KEY") / 2,
+      layout.caption.y);
+  M5.Display.print("SECURE KEY");
+}
+
 }  // namespace
 
 namespace ui {
@@ -99,6 +150,11 @@ void M5Ui::begin(settings::SettingsStore& settings,
     Serial.println("FIDO: display has invalid dimensions");
     return;
   }
+
+  // The saved rotation is already applied, so the logo appears in the
+  // orientation the owner chose; the first idle frame clears it afterwards.
+  drawBootLogo();
+  delay(1200);
 
   screen_ = Screen::Idle;
   lines_ = ui::idleBodyLines();
