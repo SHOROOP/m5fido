@@ -4052,6 +4052,13 @@ void test_settings_store_roundtrip_and_invalid_values(void) {
   TEST_ASSERT_TRUE(store.load() == settings::Orientation::LandscapeA);
 }
 
+void test_scroll_markers_reflect_window_flags(void) {
+  TEST_ASSERT_EQUAL_STRING("", ui::scrollMarkers(false, false).c_str());
+  TEST_ASSERT_EQUAL_STRING("^", ui::scrollMarkers(true, false).c_str());
+  TEST_ASSERT_EQUAL_STRING("v", ui::scrollMarkers(false, true).c_str());
+  TEST_ASSERT_EQUAL_STRING("^v", ui::scrollMarkers(true, true).c_str());
+}
+
 void test_settings_menu_root_navigation(void) {
   storage::MemoryStorageBackend backend;
   settings::SettingsStore settings(backend);
@@ -4435,6 +4442,7 @@ int main(int, char **) {
   RUN_TEST(test_settings_menu_list_failure_keeps_entries_and_notices);
   RUN_TEST(test_settings_hold_gate_blocks_hold_started_in_ctap);
   RUN_TEST(test_menu_row_clipping_to_width);
+  RUN_TEST(test_scroll_markers_reflect_window_flags);
   RUN_TEST(test_statusformat_status_bar_update_stays_above_prompt_card);
   RUN_TEST(test_statusformat_footer_update_starts_at_card_bottom);
   RUN_TEST(test_statusformat_wrap_text_by_width);

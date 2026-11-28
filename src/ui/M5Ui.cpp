@@ -255,6 +255,13 @@ void M5Ui::drawMenu(const settings::MenuView& view) {
     y += lineHeight;
   }
   drawFooter(view.footer.c_str());
+  const std::string markers = ui::scrollMarkers(view.moreAbove, view.moreBelow);
+  if (!markers.empty()) {
+    M5.Display.setTextColor(kWhite, kBlack);
+    M5.Display.setTextSize(1);
+    M5.Display.setCursor(M5.Display.width() - 16, M5.Display.height() - 16);
+    M5.Display.print(markers.c_str());
+  }
 }
 
 void M5Ui::sendUpNeeded() const {

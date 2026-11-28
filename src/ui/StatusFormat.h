@@ -161,4 +161,20 @@ std::string clipLineToWidth(const std::string& text, int maxWidth,
   return clipped + ellipsis;
 }
 
+// Scroll affordance printed in the menu footer. The two flags come from the
+// account-list window; keeping the text here lets the native suite verify all
+// four combinations without depending on the display.
+inline std::string scrollMarkers(bool moreAbove, bool moreBelow) {
+  if (moreAbove && moreBelow) {
+    return "^v";
+  }
+  if (moreAbove) {
+    return "^";
+  }
+  if (moreBelow) {
+    return "v";
+  }
+  return "";
+}
+
 }  // namespace ui
