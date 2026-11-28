@@ -27,6 +27,7 @@
 #include "../src/settings/Settings.cpp"
 #include "../src/settings/Settings.h"
 #include "../src/ui/M5Ui.h"
+#include "../src/ui/PromptCueGate.h"
 #include "../src/ui/StatusFormat.h"
 #include "../src/ui/BootLogo.h"
 #include "../src/util/CancelFlag.h"
@@ -4535,6 +4536,18 @@ void test_settings_hold_gate_blocks_hold_started_in_ctap(void) {
   TEST_ASSERT_TRUE(ui::settingsHoldAllowed(true, true, false, false, true));
 }
 
+void test_prompt_cue_gate_one_cue_per_ceremony(void) {
+  ui::PromptCueGate gate;
+  TEST_ASSERT_TRUE(gate.claim());   // selectAccount.
+  TEST_ASSERT_FALSE(gate.claim());  // confirmAuthentication аккаунта 1.
+  TEST_ASSERT_FALSE(gate.claim());  // confirmAuthentication аккаунта 2.
+  gate.reset();                     // IdleGuard -> showIdle().
+  TEST_ASSERT_TRUE(gate.claim());
+  gate.reset();
+  gate.reset();
+  TEST_ASSERT_TRUE(gate.claim());
+}
+
 void test_menu_row_clipping_to_width(void) {
   const auto width = [](const std::string& text) {
     return static_cast<int>(text.size()) * 10;
@@ -4686,6 +4699,7 @@ int main(int, char **) {
   RUN_TEST(test_settings_menu_orientation_preselects_current);
   RUN_TEST(test_settings_menu_list_failure_keeps_entries_and_notices);
   RUN_TEST(test_settings_hold_gate_blocks_hold_started_in_ctap);
+  RUN_TEST(test_prompt_cue_gate_one_cue_per_ceremony);
   RUN_TEST(test_menu_row_clipping_to_width);
   RUN_TEST(test_scroll_markers_reflect_window_flags);
   RUN_TEST(test_scroll_marker_placement_clears_pinned_footer);
