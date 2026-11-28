@@ -68,8 +68,8 @@ class M5Ui final : public Ui {
   void drawCard(const char* badge, const std::vector<std::string>& lines,
                 const char* footer);
   void drawMenu(const settings::MenuView& view);
-   void runSettings();
-   void drawScreen();
+  void runSettings();
+  void drawScreen();
   void syncChrome();
   void redraw();
   void refreshChrome();
@@ -86,11 +86,10 @@ class M5Ui final : public Ui {
   int batteryLevel_ = -1;
   bool bleConnected_ = false;
   bool ready_;
-   bool settingsHoldBlocked_ = false;
-   settings::SettingsStore* settings_ = nullptr;
-   settings::CredentialAccountManager* accounts_ = nullptr;
-   settings::SettingsMenu menu_;
-   settings::Orientation appliedOrientation_ = settings::kDefaultOrientation;
+  bool settingsHoldBlocked_ = false;
+  settings::SettingsStore* settings_ = nullptr;
+  settings::SettingsMenu menu_;
+  settings::Orientation appliedOrientation_ = settings::kDefaultOrientation;
 };
 
 }  // namespace ui

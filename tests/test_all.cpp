@@ -4156,6 +4156,42 @@ void test_settings_menu_accounts_window_and_delete_one(void) {
   TEST_ASSERT_EQUAL_STRING("", menu.view().notice.c_str());
 }
 
+void test_settings_menu_accounts_25_window_boundaries(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  RecordingAccountManager accounts;
+  for (uint32_t i = 0; i < 25; ++i) {
+    settings::AccountEntry entry;
+    entry.slot = i;
+    entry.rpId = "site" + std::to_string(i) + ".example";
+    entry.userName = "user" + std::to_string(i);
+    accounts.entries.push_back(entry);
+  }
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+  menu.tick(0);
+  menu.open();
+  menu.next();
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Accounts", menu.view().title.c_str());
+  for (int i = 0; i < 25; ++i) {
+    menu.next();
+  }
+  TEST_ASSERT_EQUAL_size_t(22, menu.view().windowStart);
+  TEST_ASSERT_EQUAL_size_t(3, menu.view().selected);
+  TEST_ASSERT_EQUAL_size_t(4, menu.view().items.size());
+  TEST_ASSERT_TRUE(menu.view().moreAbove);
+  TEST_ASSERT_FALSE(menu.view().moreBelow);
+  for (int i = 0; i < 25; ++i) {
+    menu.previous();
+  }
+  TEST_ASSERT_EQUAL_size_t(0, menu.view().windowStart);
+  TEST_ASSERT_EQUAL_size_t(0, menu.view().selected);
+  TEST_ASSERT_FALSE(menu.view().moreAbove);
+  TEST_ASSERT_TRUE(menu.view().moreBelow);
+}
+
 void test_settings_menu_delete_all_requires_confirmation(void) {
   storage::MemoryStorageBackend backend;
   settings::SettingsStore settings(backend);
@@ -4434,6 +4470,7 @@ int main(int, char **) {
   RUN_TEST(test_settings_menu_root_navigation);
   RUN_TEST(test_settings_menu_orientation_saves_and_applies);
   RUN_TEST(test_settings_menu_accounts_window_and_delete_one);
+  RUN_TEST(test_settings_menu_accounts_25_window_boundaries);
   RUN_TEST(test_settings_menu_delete_all_requires_confirmation);
   RUN_TEST(test_credential_account_manager_maps_store_records);
   RUN_TEST(test_menu_view_scalars_are_default_initialized);

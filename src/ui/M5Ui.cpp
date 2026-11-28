@@ -80,7 +80,6 @@ void M5Ui::begin(settings::SettingsStore& settings,
                  settings::CredentialAccountManager& accounts) {
   ready_ = false;
   settings_ = &settings;
-  accounts_ = &accounts;
   menu_.attach(settings, accounts);
   appliedOrientation_ = settings_->load();
 
