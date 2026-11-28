@@ -19,6 +19,7 @@
 #include "../src/fido2/Authenticator.cpp"
 #include "../src/fido2/Authenticator.h"
 #include "../src/ui/M5Ui.h"
+#include "../src/ui/StatusFormat.h"
 
 namespace {
 
@@ -3767,6 +3768,28 @@ void test_ui_select_account_index_convention(void) {
   }
 }
 
+void test_statusformat_battery_percent(void) {
+  TEST_ASSERT_EQUAL_STRING("--", ui::formatBatteryPercent(-1).c_str());
+  TEST_ASSERT_EQUAL_STRING("0%", ui::formatBatteryPercent(0).c_str());
+  TEST_ASSERT_EQUAL_STRING("30%", ui::formatBatteryPercent(30).c_str());
+  TEST_ASSERT_EQUAL_STRING("87%", ui::formatBatteryPercent(87).c_str());
+  TEST_ASSERT_EQUAL_STRING("100%", ui::formatBatteryPercent(100).c_str());
+  TEST_ASSERT_EQUAL_STRING("--", ui::formatBatteryPercent(101).c_str());
+}
+
+void test_statusformat_low_battery_threshold(void) {
+  TEST_ASSERT_FALSE(ui::batteryLevelIsLow(-1));
+  TEST_ASSERT_TRUE(ui::batteryLevelIsLow(0));
+  TEST_ASSERT_TRUE(ui::batteryLevelIsLow(30));
+  TEST_ASSERT_FALSE(ui::batteryLevelIsLow(31));
+  TEST_ASSERT_FALSE(ui::batteryLevelIsLow(100));
+}
+
+void test_statusformat_ble_state_labels(void) {
+  TEST_ASSERT_EQUAL_STRING("advertising", ui::bleStateLabel(false));
+  TEST_ASSERT_EQUAL_STRING("connected", ui::bleStateLabel(true));
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -3843,5 +3866,8 @@ int main(int, char **) {
   RUN_TEST(test_ui_timeout_and_cancel);
   RUN_TEST(test_account_button_map);
   RUN_TEST(test_ui_select_account_index_convention);
+  RUN_TEST(test_statusformat_battery_percent);
+  RUN_TEST(test_statusformat_low_battery_threshold);
+  RUN_TEST(test_statusformat_ble_state_labels);
   return UNITY_END();
 }
