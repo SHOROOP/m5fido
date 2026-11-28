@@ -68,9 +68,11 @@ void M5Ui::begin() {
     return;
   }
 
-  // ST7789V2 is physically 135x240, but M5Unified may rotate it to 240x135.
-  // Read the live axes instead of assuming which one is width; every layout
-  // calculation below derives from width()/height().
+  // The approved layout is landscape (240x135). M5Unified boots this panel in
+  // portrait, so rotate once here; geometry still comes from the live axes so
+  // a different rotation value cannot leave stale hard-coded coordinates.
+  M5.Display.setRotation(1);
+
   const int width = M5.Display.width();
   const int height = M5.Display.height();
   if (width <= 0 || height <= 0) {
