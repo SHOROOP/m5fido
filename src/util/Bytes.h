@@ -27,4 +27,25 @@ inline Bytes toBytes(ByteSpan span) {
   return Bytes(span.data, span.data + span.size);
 }
 
+// Wipe secret bytes before releasing the backing allocation.
+inline void secureClear(Bytes& bytes) noexcept {
+  volatile uint8_t* raw = bytes.data();
+  for (size_t i = 0; i < bytes.size(); ++i) {
+    raw[i] = 0;
+  }
+  bytes.clear();
+}
+
+class SecureClearGuard {
+ public:
+  explicit SecureClearGuard(Bytes& bytes) : bytes_(bytes) {}
+  ~SecureClearGuard() { secureClear(bytes_); }
+
+  SecureClearGuard(const SecureClearGuard&) = delete;
+  SecureClearGuard& operator=(const SecureClearGuard&) = delete;
+
+ private:
+  Bytes& bytes_;
+};
+
 }  // namespace util

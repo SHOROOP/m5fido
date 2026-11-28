@@ -51,9 +51,7 @@ ctap::Status Authenticator::getAssertion(
   // can fail. Otherwise a rejected re-auth could leave stale assertions that a
   // later getNextAssertion would still emit with the old (verified) UV state.
   // Only volatile sequence state is cleared: credentials and counters survive.
-  pendingAssertions_.clear();
-  pendingIndex_ = 0;
-  pendingUserSelected_ = false;
+  clearPendingAssertions();
   pinUvVerified_ = false;
   canceled_ = false;
 
@@ -88,6 +86,7 @@ ctap::Status Authenticator::getAssertion(
     for (size_t i = 0; i < request.allowList.size(); ++i) {
       const util::Bytes& id = request.allowList[i];
       util::Bytes privateKey;
+      util::SecureClearGuard clearPrivateKey(privateKey);
       if (!store_.unwrapCredentialId(assertionSpanOf(id),
                                      assertionSpanOf(rpIdHash),
                                      privateKey) ||
@@ -205,6 +204,10 @@ ctap::Status Authenticator::getNextAssertion(util::Bytes& response) {
   ui::IdleGuard restoreIdle(ui_);
   if (canceled_ || pendingIndex_ >= pendingAssertions_.size()) {
     return ctap::Status::NOT_ALLOWED;
+  }
+  if (pinUvVerified_ && !pinUvTokenValid()) {
+    util::secureClear(pinUvAuthToken_);
+    pinUvVerified_ = false;
   }
 
   const ctap::Status status = issuePendingAssertion(pendingIndex_, response);
@@ -360,9 +363,7 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
   } while (false);
 
   if (status != ctap::Status::OK) {
-    pendingAssertions_.clear();
-    pendingIndex_ = 0;
-    pendingUserSelected_ = false;
+    clearPendingAssertions();
     response.clear();
     return status;
   }

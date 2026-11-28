@@ -236,6 +236,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
     }
     case 0x02: {  // getKeyAgreement -> {0x01: COSE_Key}
       util::Bytes priv;
+      util::SecureClearGuard clearPriv(priv);
       util::Bytes pub;
       // Protocol 1 requires a fresh key agreement key for every call.
       if (!crypto_.p256KeyPair(priv, pub) || priv.size() != 32 ||
@@ -297,6 +298,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
   }
 
   util::Bytes shared;
+  util::SecureClearGuard clearShared(shared);
   if (!cpDeriveSharedSecret(crypto_, cpSpan(keyAgreementPriv_),
                           cpSpan(request.keyAgreement), shared)) {
     return ctap::Status::INVALID_PARAMETER;
@@ -314,6 +316,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
       return ctap::Status::PIN_AUTH_INVALID;
     }
     util::Bytes pin;
+    util::SecureClearGuard clearPin(pin);
     if (!cpUnpaddedPin(cpSpan(padded), pin)) {
       return ctap::Status::PIN_POLICY_VIOLATION;
     }
@@ -349,6 +352,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
       return ctap::Status::PIN_AUTH_INVALID;
     }
     util::Bytes pin;
+    util::SecureClearGuard clearPin(pin);
     if (!cpUnpaddedPin(cpSpan(padded), pin)) {
       return ctap::Status::PIN_POLICY_VIOLATION;
     }
@@ -356,7 +360,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
       return ctap::Status::NOT_ALLOWED;
     }
     // changePIN invalidates every previously issued token.
-    pinUvAuthToken_.clear();
+    util::secureClear(pinUvAuthToken_);
     return ctap::Status::OK;
   }
 
@@ -375,6 +379,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
   }
 
   util::Bytes token = crypto_.random(kTokenSize);
+  util::SecureClearGuard clearToken(token);
   if (token.size() != kTokenSize) {
     return ctap::Status::NOT_ALLOWED;
   }
@@ -383,6 +388,7 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
     return ctap::Status::NOT_ALLOWED;
   }
   pinUvAuthToken_ = token;
+  pinUvTokenAtMs_ = nowMs();
   return cpEncodeResponse(0x02, cpSpan(encryptedToken), response);
 }
 

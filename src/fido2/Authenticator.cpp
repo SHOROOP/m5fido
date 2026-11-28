@@ -3,8 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 
+#ifdef ARDUINO
+#include <Arduino.h>
+#endif
+
 namespace fido2 {
 namespace {
+
+constexpr uint32_t kPinUvTokenLifetimeMs = 10000;
 
 util::ByteSpan authSpanOf(const util::Bytes& bytes) {
   return util::ByteSpan(bytes.data(), bytes.size());
@@ -24,6 +30,20 @@ bool authConstantTimeEqual(util::ByteSpan left, util::ByteSpan right) {
 }
 
 }  // namespace
+
+uint32_t Authenticator::nowMs() const {
+#ifdef ARDUINO
+  return millis();
+#else
+  return 0;
+#endif
+}
+
+bool Authenticator::pinUvTokenValid() const {
+  return !pinUvAuthToken_.empty() &&
+         static_cast<uint32_t>(nowMs() - pinUvTokenAtMs_) <
+             kPinUvTokenLifetimeMs;
+}
 
 bool Authenticator::verifyPinUvAuthParam(util::ByteSpan param,
                                          util::ByteSpan clientDataHash) {
@@ -58,9 +78,14 @@ ctap::Status Authenticator::checkPinUvAuth(const util::Bytes& param,
   if (protocol != 0 && protocol != 1) {
     return ctap::Status::INVALID_PARAMETER;
   }
+  if (!pinUvAuthToken_.empty() && !pinUvTokenValid()) {
+    util::secureClear(pinUvAuthToken_);
+    return ctap::Status::PIN_AUTH_INVALID;
+  }
   if (!verifyPinUvAuthParam(authSpanOf(param), clientDataHash)) {
     return ctap::Status::PIN_AUTH_INVALID;
   }
+  pinUvTokenAtMs_ = nowMs();
   verified = true;
   return ctap::Status::OK;
 }
@@ -88,16 +113,23 @@ ctap::Status Authenticator::reset() {
     return ctap::Status::NOT_ALLOWED;
   }
 
-  pinUvAuthToken_.clear();
+  util::secureClear(pinUvAuthToken_);
   pinUvVerified_ = false;
-  keyAgreementPriv_.clear();
+  util::secureClear(keyAgreementPriv_);
   keyAgreementPub_.clear();
   nonResidentCounters_.clear();
+  clearPendingAssertions();
+  canceled_ = false;
+  return ctap::Status::OK;
+}
+
+void Authenticator::clearPendingAssertions() {
+  for (size_t i = 0; i < pendingAssertions_.size(); ++i) {
+    util::secureClear(pendingAssertions_[i].privateKey);
+  }
   pendingAssertions_.clear();
   pendingIndex_ = 0;
   pendingUserSelected_ = false;
-  canceled_ = false;
-  return ctap::Status::OK;
 }
 
 }  // namespace fido2

@@ -192,10 +192,17 @@ bool CredentialStore::init() {
     }
     deviceSecret_ = stored;
   } else {
+    // A missing secret on a device that already holds PIN or credentials is
+    // data loss, not a first run: refuse to start instead of minting a secret
+    // that cannot decrypt the existing records.
+    uint32_t credentialCount = 0;
+    if (!count(credentialCount) || credentialCount > 0 || pinSet()) {
+      return false;
+    }
     deviceSecret_ = crypto_.random(kDeviceSecretSize);
     if (deviceSecret_.size() != kDeviceSecretSize ||
         !backend_.write(kSecretKey, spanOf(deviceSecret_))) {
-      deviceSecret_.clear();
+      util::secureClear(deviceSecret_);
       return false;
     }
   }
@@ -644,7 +651,7 @@ bool CredentialStore::factoryReset() {
   if (!backend_.eraseAll()) {
     return false;
   }
-  deviceSecret_.clear();
+  util::secureClear(deviceSecret_);
   initialized_ = false;
   pinRetries_ = kInitialPinRetries;
   pinBlocked_ = false;

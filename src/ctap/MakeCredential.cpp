@@ -115,6 +115,7 @@ ctap::Status Authenticator::makeCredential(
   }
 
   util::Bytes privateKey;
+  util::SecureClearGuard clearPrivateKey(privateKey);
   util::Bytes publicKey;
   if (!crypto_.p256KeyPair(privateKey, publicKey) || privateKey.size() != 32 ||
       publicKey.size() != 65 || publicKey[0] != 0x04) {

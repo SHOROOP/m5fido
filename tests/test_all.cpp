@@ -158,6 +158,16 @@ void test_harness_alive(void) {
   TEST_ASSERT_EQUAL_INT(2, 1 + 1);
 }
 
+void test_secure_clear_zeroizes_bytes(void) {
+  util::Bytes secret(32, 0xA5);
+  uint8_t* raw = secret.data();
+  util::secureClear(secret);
+  TEST_ASSERT_TRUE(secret.empty());
+  for (size_t i = 0; i < 32; ++i) {
+    TEST_ASSERT_EQUAL_HEX8(0, raw[i]);
+  }
+}
+
 void test_cbor_unsigned_boundaries(void) {
   struct Case {
     uint64_t value;
@@ -4741,6 +4751,7 @@ void test_statusformat_footer_update_starts_at_card_bottom(void) {
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
+  RUN_TEST(test_secure_clear_zeroizes_bytes);
   RUN_TEST(test_cbor_unsigned_boundaries);
   RUN_TEST(test_cbor_negative_boundaries);
   RUN_TEST(test_cbor_bytes_and_text);
