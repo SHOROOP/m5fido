@@ -6,6 +6,7 @@
 
 #include "../settings/CredentialAccountManager.h"
 #include "../settings/Settings.h"
+#include "PromptCueGate.h"
 #include "Ui.h"
 
 namespace ui {
@@ -77,6 +78,9 @@ class M5Ui final : public Ui {
   // an explicit x before each printed line to stay inside the card frame.
   void drawWrapped(const std::string& text, int x);
   void sendUpNeeded() const;
+  void playStartupCue();
+  void playPromptCue();
+  void resetPromptCue();
   static void powerOff();
 
   Screen screen_ = Screen::Idle;
@@ -91,6 +95,7 @@ class M5Ui final : public Ui {
   settings::SettingsStore* settings_ = nullptr;
   settings::SettingsMenu menu_;
   settings::Orientation appliedOrientation_ = settings::kDefaultOrientation;
+  ui::PromptCueGate promptCueGate_;
 };
 
 }  // namespace ui

@@ -133,6 +133,17 @@ void M5Ui::begin(settings::SettingsStore& settings,
   ready_ = false;
   settings_ = &settings;
   menu_.attach(settings, accounts);
+  // M5Unified's default master volume is 64, and its output scales with
+  // volume squared; 255 is required for an audible piezo cue on this board.
+  // A higher I2S sample rate moves the 1-bit delta-sigma noise above the
+  // audible range, which removes the harsh hiss on this piezo buzzer.
+  {
+    auto spkConfig = M5.Speaker.config();
+    spkConfig.sample_rate = 192000;
+    M5.Speaker.config(spkConfig);
+  }
+  M5.Speaker.setVolume(255);
+  playStartupCue();
   appliedOrientation_ = settings_->load();
 
   // M5Unified only registers the primary display when its init succeeds.
@@ -508,10 +519,30 @@ void M5Ui::refreshChrome() {
   }
 }
 
+void M5Ui::playStartupCue() {
+  if (settings_ == nullptr || !settings_->soundEnabled()) {
+    return;
+  }
+  // One steady tone: switching frequency mid-cue sounded harsh on the piezo.
+  // Speaker failures are best effort: they never block startup or a ceremony.
+  M5.Speaker.tone(1600, 180);
+}
+
+void M5Ui::playPromptCue() {
+  if (settings_ == nullptr || !settings_->soundEnabled() ||
+      !promptCueGate_.claim()) {
+    return;
+  }
+  M5.Speaker.tone(1200, 150);
+}
+
+void M5Ui::resetPromptCue() { promptCueGate_.reset(); }
+
 void M5Ui::showIdle() {
   if (!ready_) {
     return;
   }
+  resetPromptCue();
   menu_.close();
   screen_ = Screen::Idle;
   lines_ = ui::idleBodyLines();
@@ -527,6 +558,7 @@ void M5Ui::showStatus(const std::string& text) {
     return;
   }
   menu_.close();
+  resetPromptCue();
   settingsHoldBlocked_ = true;
   screen_ = Screen::Status;
   badge_ = "Status";
@@ -549,6 +581,7 @@ ui::UiResult M5Ui::confirm(const char* title, const std::string& rpId,
   lines_ = {rpId, std::string("User: ") + user};
   footer_ = "A=Confirm  B=Reject";
   redraw();
+  playPromptCue();
   const uint32_t start = millis();
   uint32_t lastKeepalive = start;
 
@@ -614,6 +647,7 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
   lines_ = {names[0]};
   footer_ = initialFooter;
   redraw();
+  playPromptCue();
   sendUpNeeded();
 
   enum class PressResult { None, Confirm, Changed };
