@@ -4052,6 +4052,23 @@ void test_settings_store_roundtrip_and_invalid_values(void) {
   TEST_ASSERT_TRUE(store.load() == settings::Orientation::LandscapeA);
 }
 
+void test_scroll_marker_placement_clears_pinned_footer(void) {
+  const auto font0Width = [](const std::string& text) {
+    return static_cast<int>(text.size()) * 6;
+  };
+  const ui::ScrollMarkerPlacement portrait =
+      ui::scrollMarkerPlacement(135, 240, "^v", font0Width);
+  TEST_ASSERT_EQUAL_INT(119, portrait.x);
+  TEST_ASSERT_EQUAL_INT(232, portrait.y);
+  // "C hold=Power off" is 16 chars from x=4, so it ends at x=99; leave a gap.
+  TEST_ASSERT_TRUE(portrait.x >= 104);
+
+  const ui::ScrollMarkerPlacement landscape =
+      ui::scrollMarkerPlacement(240, 135, "^v", font0Width);
+  TEST_ASSERT_EQUAL_INT(224, landscape.x);
+  TEST_ASSERT_EQUAL_INT(127, landscape.y);
+}
+
 void test_scroll_markers_reflect_window_flags(void) {
   TEST_ASSERT_EQUAL_STRING("", ui::scrollMarkers(false, false).c_str());
   TEST_ASSERT_EQUAL_STRING("^", ui::scrollMarkers(true, false).c_str());
@@ -4480,6 +4497,7 @@ int main(int, char **) {
   RUN_TEST(test_settings_hold_gate_blocks_hold_started_in_ctap);
   RUN_TEST(test_menu_row_clipping_to_width);
   RUN_TEST(test_scroll_markers_reflect_window_flags);
+  RUN_TEST(test_scroll_marker_placement_clears_pinned_footer);
   RUN_TEST(test_statusformat_status_bar_update_stays_above_prompt_card);
   RUN_TEST(test_statusformat_footer_update_starts_at_card_bottom);
   RUN_TEST(test_statusformat_wrap_text_by_width);

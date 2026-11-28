@@ -66,7 +66,7 @@ Run the native suite. Expected: PASS, 105/105 tests (the previous baseline is 10
 
 - [ ] **Step 5: Draw the markers**
 
-In `M5Ui::drawMenu()`, after `drawFooter(view.footer.c_str())`, set white-on-black text and print `ui::scrollMarkers(view.moreAbove, view.moreBelow).c_str()` at x = `M5.Display.width() - 16`, y = `M5.Display.height() - 16`. Do not alter `drawFooter()` or any footer string.
+In `M5Ui::drawMenu()`, after `drawFooter(view.footer.c_str())`, set white-on-black text and print `ui::scrollMarkers(view.moreAbove, view.moreBelow).c_str()` at the coordinates returned by `ui::scrollMarkerPlacement(displayWidth, displayHeight, markers, measureTextWidth)` — the second footer row, with the right edge derived from the measured marker width. A fixed `x = width - 16` on the first row would overwrite the pinned hint on a 135 px portrait display. Do not alter `drawFooter()` or any footer string.
 
 - [ ] **Step 6: Re-run the suite**
 
@@ -119,4 +119,4 @@ git commit -m "test: cover 25 accounts and tidy UI wiring"
 
 ## Final Acceptance
 
-Flash `.pio/build/m5stack-stickc-plus2/firmware.bin` to `COM5` and ask the owner to confirm: `^` appears above the list window, `v` below it, neither appears on a single page, and both sit clear of the pinned footer text in portrait and landscape.
+Flash `.pio/build/m5stack-stickc-plus2/firmware.bin` to `COM5` and ask the owner to confirm: the footer markers indicate content above/below the account window, neither appears on a single page, and both sit clear of the pinned footer text in portrait and landscape.

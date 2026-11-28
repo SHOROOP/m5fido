@@ -161,6 +161,21 @@ std::string clipLineToWidth(const std::string& text, int maxWidth,
   return clipped + ellipsis;
 }
 
+struct ScrollMarkerPlacement {
+  int x;
+  int y;
+};
+
+// Put the markers on the second footer row, right of "C hold=Power off".
+// The first row already uses the full width on a 135 px portrait display; a
+// fixed x there would overwrite the pinned "A=Open B=Next C=Back" hint.
+template <typename Measure>
+ScrollMarkerPlacement scrollMarkerPlacement(int displayWidth, int displayHeight,
+                                            const std::string& markers,
+                                            Measure measure) {
+  return {displayWidth - 4 - measure(markers), displayHeight - 8};
+}
+
 // Scroll affordance printed in the menu footer. The two flags come from the
 // account-list window; keeping the text here lets the native suite verify all
 // four combinations without depending on the display.

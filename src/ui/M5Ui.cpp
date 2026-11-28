@@ -258,7 +258,9 @@ void M5Ui::drawMenu(const settings::MenuView& view) {
   if (!markers.empty()) {
     M5.Display.setTextColor(kWhite, kBlack);
     M5.Display.setTextSize(1);
-    M5.Display.setCursor(M5.Display.width() - 16, M5.Display.height() - 16);
+    const ui::ScrollMarkerPlacement placement = ui::scrollMarkerPlacement(
+        M5.Display.width(), M5.Display.height(), markers, measureTextWidth);
+    M5.Display.setCursor(placement.x, placement.y);
     M5.Display.print(markers.c_str());
   }
 }
