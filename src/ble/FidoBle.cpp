@@ -17,6 +17,7 @@
 #include "../ctap/Ctap.h"
 #include "../ctap/Types.h"
 #include "../fido2/Authenticator.h"
+#include "../util/CancelFlag.h"
 #include "FidoFraming.h"
 
 namespace fido_ble {
@@ -67,6 +68,9 @@ struct FidoBle::Impl {
   bool restartAdvertising;
   bool keepaliveActive;
   bool queueDropped;
+  // Set directly by BLE callbacks so a blocking UI prompt can react without
+  // waiting for loop() to drain the request queue.
+  util::CancelFlag hostCancel;
 
   // Notification is serialized separately: notify() may block in the GATT
   // stack, and it must never hold the callback-side state mutex.
@@ -98,6 +102,19 @@ struct FidoBle::Impl {
     request.payload = assembler.payload();
     assembler.reset();
 
+    // A new CTAP request supersedes a cancel from a previous host interaction;
+    // a cancel that arrives after it sets the flag again on its own write.
+    if (request.cmd == CMD_CANCEL) {
+      hostCancel.request();
+    } else if (request.cmd == CMD_MSG) {
+      if (ctap::isCancelRequest(util::ByteSpan(request.payload.data(),
+                                               request.payload.size()))) {
+        hostCancel.request();
+      } else {
+        hostCancel.clear();
+      }
+    }
+
     if (requests.size() >= kMaxQueuedRequests) {
       // Log from loop(), never from the BLE callback.
       queueDropped = true;
@@ -114,6 +131,7 @@ struct FidoBle::Impl {
     }
     keepaliveActive = false;
     restartAdvertising = true;
+    hostCancel.request();
   }
 
   // Fragment size must fit the peer's negotiated ATT_MTU; otherwise the ESP32
@@ -199,6 +217,16 @@ FidoBle::~FidoBle() {
 
 bool FidoBle::connected() const {
   return impl_->server != nullptr && impl_->server->getConnectedCount() > 0;
+}
+
+bool FidoBle::consumeCancelRequest() {
+  if (!impl_->hostCancel.consume()) {
+    return false;
+  }
+  // The host is gone or asked to cancel; drop pending assertions and PIN/UV
+  // state now instead of waiting for the queued CTAP command to be dispatched.
+  impl_->auth.cancel();
+  return true;
 }
 
 void FidoBle::begin() {

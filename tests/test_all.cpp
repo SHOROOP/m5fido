@@ -23,6 +23,7 @@
 #include "../src/fido2/Authenticator.h"
 #include "../src/ui/M5Ui.h"
 #include "../src/ui/StatusFormat.h"
+#include "../src/util/CancelFlag.h"
 
 namespace {
 
@@ -34,6 +35,16 @@ struct HasConstBoolConnected : std::false_type {};
 template <typename T>
 struct HasConstBoolConnected<T, decltype(void(std::declval<const T&>().connected()))>
     : std::is_same<decltype(std::declval<const T&>().connected()), bool> {};
+
+// M5Ui consumes this from its blocking prompt loop: the BLE callback must be
+// able to signal cancellation without waiting for the main loop to drain
+// queued CTAP requests.
+template <typename T, typename = void>
+struct HasConsumeCancelRequest : std::false_type {};
+
+template <typename T>
+struct HasConsumeCancelRequest<T, decltype(void(std::declval<T&>().consumeCancelRequest()))>
+    : std::is_same<decltype(std::declval<T&>().consumeCancelRequest()), bool> {};
 
 util::ByteSpan spanOf(const util::Bytes& bytes) {
   return util::ByteSpan{bytes.data(), bytes.size()};
@@ -3818,6 +3829,36 @@ void test_statusformat_wrap_text_by_width(void) {
   TEST_ASSERT_EQUAL_STRING("e.com", lines[2].c_str());
 }
 
+void test_fidoble_consume_cancel_request_is_bool(void) {
+  TEST_ASSERT_TRUE(HasConsumeCancelRequest<fido_ble::FidoBle>::value);
+}
+
+void test_ctap_is_cancel_request_both_encodings(void) {
+  const util::Bytes prefixed = {0x03, 0xA0};
+  TEST_ASSERT_TRUE(ctap::isCancelRequest(spanOf(prefixed)));
+  const util::Bytes standard = requestWithCommand(0x03, {0xA0});
+  TEST_ASSERT_TRUE(ctap::isCancelRequest(spanOf(standard)));
+  const util::Bytes makeCredential = {0x01, 0xA0};
+  TEST_ASSERT_FALSE(ctap::isCancelRequest(spanOf(makeCredential)));
+  const util::Bytes notAMap = {0x03, 0x01};
+  TEST_ASSERT_FALSE(ctap::isCancelRequest(spanOf(notAMap)));
+  const util::Bytes empty;
+  TEST_ASSERT_FALSE(ctap::isCancelRequest(spanOf(empty)));
+}
+
+void test_cancelflag_consume_clears_pending_request(void) {
+  util::CancelFlag flag;
+  TEST_ASSERT_FALSE(flag.pending());
+  flag.request();
+  TEST_ASSERT_TRUE(flag.pending());
+  TEST_ASSERT_TRUE(flag.consume());
+  TEST_ASSERT_FALSE(flag.pending());
+  TEST_ASSERT_FALSE(flag.consume());
+  flag.request();
+  flag.clear();
+  TEST_ASSERT_FALSE(flag.pending());
+}
+
 void test_statusformat_fit_card_lines_budget(void) {
   const auto measure = [](const std::string& part) {
     return static_cast<int>(part.size()) * 6;
@@ -3949,5 +3990,8 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_card_rect_both_orientations);
   RUN_TEST(test_statusformat_wrap_text_by_width);
   RUN_TEST(test_statusformat_fit_card_lines_budget);
+  RUN_TEST(test_cancelflag_consume_clears_pending_request);
+  RUN_TEST(test_ctap_is_cancel_request_both_encodings);
+  RUN_TEST(test_fidoble_consume_cancel_request_is_bool);
   return UNITY_END();
 }

@@ -9,7 +9,8 @@
 #include <M5Unified.h>
 
 // The only firmware-side consumer of the BLE transport handle. Keep CTAP and
-// dispatch out of the UI: this is solely a KEEPALIVE notification.
+// dispatch out of the UI: it supplies KEEPALIVE transport and the host-cancel
+// signal that closes a blocking prompt.
 #include "../ble/FidoBle.h"
 
 namespace {
@@ -30,6 +31,14 @@ constexpr uint32_t kRed = 0xFF5555u;
 
 bool powerOffRequested() {
   return M5.BtnC.wasHold() || M5.BtnC.wasReleaseFor(kPowerOffHoldMs);
+}
+
+// The BLE callback records CTAP CANCEL and disconnects immediately. Consuming
+// here lets a blocked prompt close without waiting for loop() to drain the
+// request queue; the authenticator-side state is cleared by FidoBle.
+bool hostCanceled() {
+  fido_ble::FidoBle* ble = fido_ble::activeInstance();
+  return ble != nullptr && ble->consumeCancelRequest();
 }
 
 // Small hand-drawn glyphs: no font files or sprites, and both fit in the
@@ -288,6 +297,9 @@ ui::UiResult M5Ui::confirm(const char* title, const std::string& rpId,
     if (powerOffRequested()) {
       powerOff();
     }
+    if (hostCanceled()) {
+      return UiResult::Rejected;
+    }
     if (M5.BtnA.wasClicked()) {
       return UiResult::Approved;
     }
@@ -366,6 +378,9 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
     M5.update();
     if (powerOffRequested()) {
       powerOff();
+    }
+    if (hostCanceled()) {
+      return kAccountRejected;
     }
     if (M5.BtnB.wasHold() || M5.BtnB.wasReleaseFor(kPowerOffHoldMs)) {
       return kAccountRejected;

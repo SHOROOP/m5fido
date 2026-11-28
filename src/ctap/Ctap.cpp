@@ -657,6 +657,16 @@ bool normalizeCommandPrefix(util::ByteSpan request, util::Bytes& normalized) {
 
 }  // namespace
 
+bool isCancelRequest(util::ByteSpan request) {
+  const uint8_t cancel = static_cast<uint8_t>(Command::Cancel);
+  if (request.size >= 2 && request.data[0] == cancel &&
+      (request.data[1] & 0xE0) == 0xA0) {
+    return true;
+  }
+  return request.size >= 3 && request.data[0] == 0xA2 &&
+         request.data[1] == 0x01 && request.data[2] == cancel;
+}
+
 Status dispatch(util::ByteSpan request, util::Bytes& response,
                 fido2::Authenticator& authenticator) {
   response.clear();

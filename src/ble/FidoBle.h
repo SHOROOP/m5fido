@@ -48,6 +48,11 @@ class FidoBle {
   // GATT server.
   bool connected() const;
 
+  // True once a CTAP CANCEL frame or a host disconnect has arrived. Consumes
+  // the request and clears pending CTAP/PIN state; a blocking UI prompt calls
+  // this on every poll so it can close without waiting for loop().
+  bool consumeCancelRequest();
+
  private:
   Impl* impl_;
 
