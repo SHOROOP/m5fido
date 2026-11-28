@@ -5,6 +5,12 @@
 
 namespace ui {
 
+// Text below the status bar on the idle screen. BLE state belongs to the bar,
+// so the idle body carries only the waiting hint.
+inline std::vector<std::string> idleBodyLines() {
+  return {"Waiting for a client..."};
+}
+
 constexpr int kStatusBarHeight = 18;
 
 struct StatusCardRect {

@@ -3907,6 +3907,12 @@ void test_statusformat_card_rect_both_orientations(void) {
   TEST_ASSERT_TRUE(portrait.y + portrait.height <= 240 - 22);
 }
 
+void test_idle_body_has_no_ble_status_duplicate(void) {
+  const std::vector<std::string> lines = ui::idleBodyLines();
+  TEST_ASSERT_EQUAL_size_t(1, lines.size());
+  TEST_ASSERT_EQUAL_STRING("Waiting for a client...", lines[0].c_str());
+}
+
 void test_statusformat_status_bar_update_stays_above_prompt_card(void) {
   const ui::StatusBarRect bar = ui::statusBarRect(240);
   TEST_ASSERT_EQUAL_INT(0, bar.x);
@@ -4018,6 +4024,7 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_ble_state_labels);
   RUN_TEST(test_fidoble_connected_is_const_bool_query);
   RUN_TEST(test_statusformat_card_rect_both_orientations);
+  RUN_TEST(test_idle_body_has_no_ble_status_duplicate);
   RUN_TEST(test_statusformat_status_bar_update_stays_above_prompt_card);
   RUN_TEST(test_statusformat_footer_update_starts_at_card_bottom);
   RUN_TEST(test_statusformat_wrap_text_by_width);
