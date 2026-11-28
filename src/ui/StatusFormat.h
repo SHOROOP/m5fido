@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace ui {
 
@@ -18,6 +19,28 @@ struct StatusCardRect {
 inline StatusCardRect statusCardRect(int displayWidth, int displayHeight) {
   return {3, kStatusBarHeight + 3, displayWidth - 6,
           displayHeight - kStatusBarHeight - 25};
+}
+
+// Split text into lines that fit maxWidth pixels. `measure` reports the pixel
+// width of a candidate substring; M5Ui supplies M5.Display.textWidth().
+template <typename Measure>
+std::vector<std::string> wrapTextByWidth(const std::string& text, int maxWidth,
+                                         Measure measure) {
+  std::vector<std::string> lines;
+  size_t start = 0;
+  while (start < text.size()) {
+    size_t end = start + 1;
+    while (end <= text.size() &&
+           measure(text.substr(start, end - start)) <= maxWidth) {
+      ++end;
+    }
+    if (end > start + 1) {
+      --end;
+    }
+    lines.push_back(text.substr(start, end - start));
+    start = end;
+  }
+  return lines;
 }
 
 // Formatting for the M5Stick status bar. This header stays free of

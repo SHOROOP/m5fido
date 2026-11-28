@@ -104,18 +104,20 @@ void M5Ui::powerOff() {
   }
 }
 
-void M5Ui::drawWrapped(const std::string& text) {
-  const int maxWidth = M5.Display.width() - 14;
-  size_t start = 0;
-  while (start < text.size()) {
-    size_t end = text.size();
-    while (end > start + 1 &&
-           M5.Display.textLength(text.substr(start, end - start).c_str(),
-                                 0x7FFFFFFF) > maxWidth) {
-      --end;
-    }
-    M5.Display.println(text.substr(start, end - start).c_str());
-    start = end;
+void M5Ui::drawWrapped(const std::string& text, int x) {
+  int maxWidth = M5.Display.width() - x - 10;
+  if (maxWidth < 1) {
+    maxWidth = 1;
+  }
+  const auto measure = [](const std::string& part) {
+    return M5.Display.textWidth(part.c_str());
+  };
+  const std::vector<std::string> lines =
+      ui::wrapTextByWidth(text, maxWidth, measure);
+  for (size_t i = 0; i < lines.size(); ++i) {
+    M5.Display.setCursor(x, M5.Display.getCursorY());
+    M5.Display.print(lines[i].c_str());
+    M5.Display.println();
   }
 }
 
@@ -144,18 +146,20 @@ void M5Ui::drawCard(const char* badge, const std::vector<std::string>& lines,
       ui::statusCardRect(M5.Display.width(), height);
   M5.Display.drawRect(rect.x, rect.y, rect.width, rect.height, kDim);
 
-  M5.Display.setCursor(rect.x + 4, rect.y + 3);
+  const int textX = rect.x + 4;
+  M5.Display.setCursor(textX, rect.y + 3);
   M5.Display.setTextColor(kWhite, kBlack);
-  drawWrapped(badge);
+  drawWrapped(badge, textX);
   M5.Display.println();
   for (size_t i = 0; i < lines.size(); ++i) {
-    drawWrapped(lines[i]);
+    drawWrapped(lines[i], textX);
     M5.Display.println();
   }
 
   M5.Display.setCursor(4, height - 16);
-  M5.Display.println(footer);
-  M5.Display.println("C hold=Power off");
+  M5.Display.print(footer);
+  M5.Display.setCursor(4, height - 8);
+  M5.Display.print("C hold=Power off");
 }
 
 void M5Ui::drawScreen() {
@@ -165,13 +169,13 @@ void M5Ui::drawScreen() {
 
   if (screen_ == Screen::Idle) {
     M5.Display.setCursor(4, ui::kStatusBarHeight + 6);
-    drawWrapped(badge_);
+    drawWrapped(badge_, 4);
     M5.Display.println();
     if (!lines_.empty()) {
-      drawWrapped(lines_[0]);
+      drawWrapped(lines_[0], 4);
     }
     M5.Display.setCursor(4, M5.Display.height() - 8);
-    M5.Display.println("C hold=Power off");
+    M5.Display.print("C hold=Power off");
     return;
   }
 

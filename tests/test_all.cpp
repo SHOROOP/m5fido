@@ -3806,6 +3806,18 @@ void test_fidoble_connected_is_const_bool_query(void) {
   TEST_ASSERT_TRUE(HasConstBoolConnected<fido_ble::FidoBle>::value);
 }
 
+void test_statusformat_wrap_text_by_width(void) {
+  const auto measure = [](const std::string& part) {
+    return static_cast<int>(part.size()) * 6;
+  };
+  const std::vector<std::string> lines =
+      ui::wrapTextByWidth("www.example.com", 30, measure);
+  TEST_ASSERT_EQUAL_size_t(3, lines.size());
+  TEST_ASSERT_EQUAL_STRING("www.e", lines[0].c_str());
+  TEST_ASSERT_EQUAL_STRING("xampl", lines[1].c_str());
+  TEST_ASSERT_EQUAL_STRING("e.com", lines[2].c_str());
+}
+
 void test_statusformat_card_rect_both_orientations(void) {
   const ui::StatusCardRect landscape = ui::statusCardRect(240, 135);
   TEST_ASSERT_EQUAL_INT(3, landscape.x);
@@ -3903,5 +3915,6 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_ble_state_labels);
   RUN_TEST(test_fidoble_connected_is_const_bool_query);
   RUN_TEST(test_statusformat_card_rect_both_orientations);
+  RUN_TEST(test_statusformat_wrap_text_by_width);
   return UNITY_END();
 }

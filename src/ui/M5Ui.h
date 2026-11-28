@@ -59,7 +59,9 @@ class M5Ui final : public Ui {
   void syncChrome();
   void redraw();
   void refreshChrome();
-  void drawWrapped(const std::string& text);
+  // M5GFX resets the cursor to x=0 on every newline, so wrapping must restore
+  // an explicit x before each printed line to stay inside the card frame.
+  void drawWrapped(const std::string& text, int x);
   void sendUpNeeded() const;
   static void powerOff();
 
