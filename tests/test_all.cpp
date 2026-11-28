@@ -1337,6 +1337,20 @@ void test_dispatch_selection(void) {
   if (!ui.statuses.empty()) {
     TEST_ASSERT_EQUAL_STRING("Select device", ui.statuses[0].c_str());
   }
+
+  // Windows BLE prefixes CTAP commands; 0x0B || A0 must dispatch as selection.
+  const util::Bytes prefixed = {0x0B, 0xA0};
+  response = {0xDE, 0xAD};
+  ui.statuses.clear();
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(
+          ctap::dispatch(spanOf(prefixed), response, authenticator)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  TEST_ASSERT_EQUAL_size_t(1, ui.statuses.size());
+  if (!ui.statuses.empty()) {
+    TEST_ASSERT_EQUAL_STRING("Select device", ui.statuses[0].c_str());
+  }
 }
 
 void test_dispatch_unknown_command(void) {
@@ -3185,7 +3199,66 @@ void changePinViaClientPin(crypto::Crypto& crypto,
           response)));
 }
 
+class ClockAuthenticator : public fido2::Authenticator {
+ public:
+  using fido2::Authenticator::Authenticator;
+  uint32_t nowMs() const override { return now; }
+  uint32_t now = 0;
+};
+
 }  // namespace
+
+void test_store_init_refuses_missing_secret_with_existing_data(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  const util::Bytes secret = crypto.random(32);
+  TEST_ASSERT_TRUE(backend.write("dev_secret", spanOf(secret)));
+  const util::Bytes count = {0x00, 0x00, 0x00, 0x01};
+  TEST_ASSERT_TRUE(backend.write("cred_count", spanOf(count)));
+
+  TEST_ASSERT_TRUE(backend.erase("dev_secret"));
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_FALSE(store.init());
+
+  TEST_ASSERT_TRUE(backend.write("dev_secret", spanOf(secret)));
+  TEST_ASSERT_TRUE(backend.erase("cred_count"));
+  const util::Bytes hash(32, 0x11);
+  TEST_ASSERT_TRUE(backend.write("pin_hash", spanOf(hash)));
+  TEST_ASSERT_TRUE(backend.erase("dev_secret"));
+  storage::CredentialStore pinStore(crypto, backend);
+  TEST_ASSERT_FALSE(pinStore.init());
+}
+
+void test_pin_uv_token_expires_after_10s(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  ClockAuthenticator authenticator(crypto, store, ui);
+  const PlatformKey key = makePlatformKey(crypto);
+  setPinViaClientPin(crypto, authenticator, key, "1234");
+  const util::Bytes token =
+      tokenViaClientPin(crypto, authenticator, key, "1234");
+
+  ctap::MakeCredentialRequest request = baseMakeCredentialRequest();
+  request.pinUvAuthProtocol = 1;
+  request.pinUvAuthParam =
+      authenticate(crypto, spanOf(token), spanOf(request.clientDataHash));
+  util::Bytes response;
+
+  authenticator.now = 9999;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.makeCredential(request, response)));
+
+  authenticator.now = 19999;
+  response.clear();
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::PIN_AUTH_INVALID),
+      static_cast<int>(authenticator.makeCredential(request, response)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+}
 
 void test_clientpin_get_retries(void) {
   crypto::FakeCrypto crypto;
@@ -3617,6 +3690,49 @@ void test_getassertion_uv_with_verified_token(void) {
   TEST_ASSERT_EQUAL_INT(
       static_cast<int>(ctap::Status::PIN_REQUIRED),
       static_cast<int>(authenticator.getAssertion(request, response)));
+}
+
+void test_getnextassertion_drops_expired_uv(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes keyA = patternedBytes(32, 2, 1);
+  const util::Bytes keyB = patternedBytes(32, 2, 2);
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      keyA, store.makeCredentialId(spanOf(keyA), spanOf(rpHash)),
+      "example.com", "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      keyB, store.makeCredentialId(spanOf(keyB), spanOf(rpHash)),
+      "example.com", "bob")));
+
+  ui::FakeUi ui;
+  ui.selection = ui::M5Ui::kAccountRejected;
+  ClockAuthenticator authenticator(crypto, store, ui);
+  const PlatformKey key = makePlatformKey(crypto);
+  setPinViaClientPin(crypto, authenticator, key, "1234");
+  const util::Bytes token =
+      tokenViaClientPin(crypto, authenticator, key, "1234");
+
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.pinUvAuthProtocol = 1;
+  request.pinUvAuthParam =
+      authenticate(crypto, spanOf(token), spanOf(request.clientDataHash));
+  util::Bytes first;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, first)));
+  TEST_ASSERT_TRUE((parseAssertionAuthData(parseAssertion(first).authData).flags &
+                    0x04) != 0);
+
+  authenticator.now = 10000;
+  util::Bytes second;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getNextAssertion(second)));
+  TEST_ASSERT_TRUE((parseAssertionAuthData(parseAssertion(second).authData).flags &
+                    0x04) == 0);
 }
 
 void test_reset_denied_keeps_state(void) {
@@ -4655,6 +4771,8 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_sign_count_increments);
   RUN_TEST(test_getassertion_failure_preserves_counter_and_pending);
   RUN_TEST(test_getassertion_user_selected_reflects_selection);
+  RUN_TEST(test_store_init_refuses_missing_secret_with_existing_data);
+  RUN_TEST(test_pin_uv_token_expires_after_10s);
   RUN_TEST(test_clientpin_get_retries);
   RUN_TEST(test_clientpin_get_uv_retries);
   RUN_TEST(test_clientpin_set_and_get_token);
@@ -4667,6 +4785,7 @@ int main(int, char **) {
   RUN_TEST(test_clientpin_change_pin);
   RUN_TEST(test_makecredential_uv_with_verified_token);
   RUN_TEST(test_getassertion_uv_with_verified_token);
+  RUN_TEST(test_getnextassertion_drops_expired_uv);
   RUN_TEST(test_reset_denied_keeps_state);
   RUN_TEST(test_clientpin_protocol_omitted_defaults_to_1);
   RUN_TEST(test_getassertion_failed_reauth_clears_pending);

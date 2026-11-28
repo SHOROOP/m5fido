@@ -630,7 +630,7 @@ bool hasCommandPrefix(uint8_t value) {
     case 0x04:  // getInfo
     case 0x06:  // clientPIN
     case 0x07:  // reset
-    case 0x08:  // selection
+    case 0x0B:  // selection
       return true;
     default:
       return false;
