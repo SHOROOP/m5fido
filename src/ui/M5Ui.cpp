@@ -1,7 +1,9 @@
 #include "M5Ui.h"
+#include "StatusFormat.h"
 
 #include <climits>
 #include <cstdio>
+#include <utility>
 
 #include <Arduino.h>
 #include <M5Unified.h>
@@ -21,9 +23,35 @@ constexpr uint32_t kPowerOffHoldMs = 1000;
 
 constexpr uint32_t kBlack = 0x000000u;
 constexpr uint32_t kWhite = 0xFFFFFFu;
+constexpr uint32_t kDim = 0xAAAAAAu;
+constexpr uint32_t kBlue = 0x66CCFFu;
+constexpr uint32_t kGreen = 0x00FF00u;
+constexpr uint32_t kRed = 0xFF5555u;
 
 bool powerOffRequested() {
   return M5.BtnC.wasHold() || M5.BtnC.wasReleaseFor(kPowerOffHoldMs);
+}
+
+// Small hand-drawn glyphs: no font files or sprites, and both fit in the
+// status bar on either display orientation.
+void drawBleIcon(int x, int y, uint32_t color) {
+  M5.Display.drawFastVLine(x + 2, y, 9, color);
+  M5.Display.drawLine(x + 2, y + 1, x + 6, y + 3, color);
+  M5.Display.drawLine(x + 6, y + 3, x + 2, y + 5, color);
+  M5.Display.drawLine(x + 2, y + 5, x + 6, y + 7, color);
+  M5.Display.drawLine(x + 6, y + 7, x + 2, y + 9, color);
+}
+
+void drawBatteryIcon(int x, int y, int level, uint32_t color) {
+  M5.Display.drawRect(x, y, 14, 7, color);
+  M5.Display.drawFastVLine(x + 15, y + 2, 3, color);
+  if (level > 0) {
+    int fill = (level * 10) / 100;
+    if (fill < 1) {
+      fill = 1;
+    }
+    M5.Display.fillRect(x + 2, y + 2, fill, 3, color);
+  }
 }
 
 }  // namespace
@@ -50,7 +78,11 @@ void M5Ui::begin() {
     return;
   }
 
-  drawIdle();
+  screen_ = Screen::Idle;
+  badge_ = "Bluetooth ready";
+  lines_ = {"Waiting for a client..."};
+  footer_ = "C hold=Power off";
+  redraw();
   ready_ = true;
 }
 
@@ -71,7 +103,7 @@ void M5Ui::powerOff() {
 }
 
 void M5Ui::drawWrapped(const std::string& text) {
-  const int maxWidth = M5.Display.width() - 8;
+  const int maxWidth = M5.Display.width() - 14;
   size_t start = 0;
   while (start < text.size()) {
     size_t end = text.size();
@@ -85,61 +117,110 @@ void M5Ui::drawWrapped(const std::string& text) {
   }
 }
 
-void M5Ui::drawPrompt(const std::string& title, const std::string& detail,
-                      const char* footer) {
-  const int height = M5.Display.height();
+void M5Ui::drawChrome() {
+  const int width = M5.Display.width();
   M5.Display.fillScreen(kBlack);
   M5.Display.setTextColor(kWhite, kBlack);
   M5.Display.setTextSize(1);
-  M5.Display.setCursor(4, 4);
-  drawWrapped(title);
+  M5.Display.drawFastHLine(0, ui::kStatusBarHeight, width, kDim);
+
+  drawBleIcon(4, 4, bleConnected_ ? kBlue : kDim);
+  M5.Display.setCursor(14, 4);
+  M5.Display.print(ui::bleStateLabel(bleConnected_));
+
+  const uint32_t color = ui::batteryLevelIsLow(batteryLevel_) ? kRed : kGreen;
+  const int batteryX = width - 42;
+  drawBatteryIcon(batteryX, 4, batteryLevel_, color);
+  M5.Display.setCursor(batteryX + 16, 4);
+  M5.Display.print(ui::formatBatteryPercent(batteryLevel_).c_str());
+}
+
+void M5Ui::drawCard(const char* badge, const std::vector<std::string>& lines,
+                    const char* footer) {
+  const int height = M5.Display.height();
+  const ui::StatusCardRect rect =
+      ui::statusCardRect(M5.Display.width(), height);
+  M5.Display.drawRect(rect.x, rect.y, rect.width, rect.height, kDim);
+
+  M5.Display.setCursor(rect.x + 4, rect.y + 3);
+  M5.Display.setTextColor(kWhite, kBlack);
+  drawWrapped(badge);
   M5.Display.println();
-  drawWrapped(detail);
-  if (!status_.empty()) {
+  for (size_t i = 0; i < lines.size(); ++i) {
+    drawWrapped(lines[i]);
     M5.Display.println();
-    drawWrapped(status_);
   }
-  M5.Display.setCursor(4, height - 20);
+
+  M5.Display.setCursor(4, height - 16);
   M5.Display.println(footer);
   M5.Display.println("C hold=Power off");
 }
 
-void M5Ui::drawStatus(const std::string& text) {
-  M5.Display.fillScreen(kBlack);
+void M5Ui::drawScreen() {
+  drawChrome();
   M5.Display.setTextColor(kWhite, kBlack);
   M5.Display.setTextSize(1);
-  M5.Display.setCursor(4, 4);
-  M5.Display.println("Status");
-  drawWrapped(text);
-  M5.Display.setCursor(4, M5.Display.height() - 10);
-  M5.Display.println("C hold=Power off");
+
+  if (screen_ == Screen::Idle) {
+    M5.Display.setCursor(4, ui::kStatusBarHeight + 6);
+    drawWrapped(badge_);
+    M5.Display.println();
+    if (!lines_.empty()) {
+      drawWrapped(lines_[0]);
+    }
+    M5.Display.setCursor(4, M5.Display.height() - 8);
+    M5.Display.println("C hold=Power off");
+    return;
+  }
+
+  drawCard(badge_.c_str(), lines_, footer_.c_str());
 }
 
-void M5Ui::drawIdle() {
-  M5.Display.fillScreen(kBlack);
-  M5.Display.setTextColor(kWhite, kBlack);
-  M5.Display.setTextSize(1);
-  M5.Display.setCursor(4, 4);
-  M5.Display.println("Bluetooth ready");
+void M5Ui::syncChrome() {
+  batteryLevel_ = static_cast<int>(M5.Power.getBatteryLevel());
+  const fido_ble::FidoBle* ble = fido_ble::activeInstance();
+  bleConnected_ = ble != nullptr && ble->connected();
+}
+
+void M5Ui::redraw() {
+  syncChrome();
+  drawScreen();
+}
+
+void M5Ui::refreshChrome() {
+  const int level = static_cast<int>(M5.Power.getBatteryLevel());
+  const fido_ble::FidoBle* ble = fido_ble::activeInstance();
+  const bool connected = ble != nullptr && ble->connected();
+  if (level != batteryLevel_ || connected != bleConnected_) {
+    batteryLevel_ = level;
+    bleConnected_ = connected;
+    drawScreen();
+  }
 }
 
 void M5Ui::showIdle() {
   if (!ready_) {
     return;
   }
-  status_.clear();
-  drawIdle();
+  screen_ = Screen::Idle;
+  badge_ = "Bluetooth ready";
+  lines_ = {"Waiting for a client..."};
+  footer_ = "C hold=Power off";
+  redraw();
 }
 
 void M5Ui::showStatus(const std::string& text) {
-  status_ = text;
   if (!ready_) {
     // Do not echo arbitrary status text (or anything derived from secrets) to
     // Serial; the reject-only fallback in main.cpp handles logging.
     Serial.println("FIDO: display unavailable; status screen suppressed");
     return;
   }
-  drawStatus(text);
+  screen_ = Screen::Status;
+  badge_ = "Status";
+  lines_ = {text};
+  footer_ = "C hold=Power off";
+  redraw();
 }
 
 ui::UiResult M5Ui::confirm(const char* title, const std::string& rpId,
@@ -149,8 +230,11 @@ ui::UiResult M5Ui::confirm(const char* title, const std::string& rpId,
     return UiResult::Rejected;
   }
 
-  const std::string heading = std::string(title) + " " + rpId + "?";
-  drawPrompt(heading, std::string("User: ") + user, "A=Confirm  B=Reject");
+  screen_ = Screen::Prompt;
+  badge_ = title;
+  lines_ = {rpId, std::string("User: ") + user};
+  footer_ = "A=Confirm  B=Reject";
+  redraw();
   const uint32_t start = millis();
   uint32_t lastKeepalive = start;
 
@@ -172,6 +256,7 @@ ui::UiResult M5Ui::confirm(const char* title, const std::string& rpId,
     const uint32_t now = millis();
     if (static_cast<uint32_t>(now - lastKeepalive) >= kKeepaliveIntervalMs) {
       sendUpNeeded();
+      refreshChrome();
       lastKeepalive = now;
     }
     if (static_cast<uint32_t>(now - start) >= ui::UI_TIMEOUT_MS) {
@@ -201,6 +286,11 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
   const uint32_t start = millis();
   uint32_t lastKeepalive = start;
   uint32_t lastShownSecond = 0;
+  screen_ = Screen::Prompt;
+  badge_ = "Select account 1/" + std::to_string(names.size());
+  lines_ = {names[0]};
+  footer_ = "A=OK B=Next C=Prev 30s";
+  redraw();
   sendUpNeeded();
 
   enum class PressResult { None, Confirm, Changed };
@@ -255,12 +345,16 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
       std::snprintf(heading, sizeof(heading), "Select account %u/%u",
                     static_cast<unsigned>(index + 1),
                     static_cast<unsigned>(names.size()));
-      drawPrompt(heading, names[index], footer);
+      badge_ = heading;
+      lines_ = {names[index]};
+      footer_ = footer;
+      redraw();
       lastShownSecond = remainingSecond;
     }
 
     if (static_cast<uint32_t>(now - lastKeepalive) >= kKeepaliveIntervalMs) {
       sendUpNeeded();
+      refreshChrome();
       lastKeepalive = now;
     }
     delay(kPollDelayMs);

@@ -48,18 +48,28 @@ class M5Ui final : public Ui {
   void showIdle() override;
 
  private:
+  enum class Screen : uint8_t { Idle, Prompt, Status };
+
   UiResult confirm(const char* title, const std::string& rpId,
                    const std::string& user);
-  void drawPrompt(const std::string& title, const std::string& detail,
-                  const char* footer);
-  void drawStatus(const std::string& text);
-  void drawIdle();
+  void drawChrome();
+  void drawCard(const char* badge, const std::vector<std::string>& lines,
+                const char* footer);
+  void drawScreen();
+  void syncChrome();
+  void redraw();
+  void refreshChrome();
   void drawWrapped(const std::string& text);
   void sendUpNeeded() const;
   static void powerOff();
 
+  Screen screen_ = Screen::Idle;
+  std::string badge_;
+  std::vector<std::string> lines_;
+  std::string footer_;
+  int batteryLevel_ = -1;
+  bool bleConnected_ = false;
   bool ready_;
-  std::string status_;
 };
 
 }  // namespace ui

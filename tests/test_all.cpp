@@ -3806,6 +3806,22 @@ void test_fidoble_connected_is_const_bool_query(void) {
   TEST_ASSERT_TRUE(HasConstBoolConnected<fido_ble::FidoBle>::value);
 }
 
+void test_statusformat_card_rect_both_orientations(void) {
+  const ui::StatusCardRect landscape = ui::statusCardRect(240, 135);
+  TEST_ASSERT_EQUAL_INT(3, landscape.x);
+  TEST_ASSERT_EQUAL_INT(21, landscape.y);
+  TEST_ASSERT_EQUAL_INT(234, landscape.width);
+  TEST_ASSERT_EQUAL_INT(92, landscape.height);
+  TEST_ASSERT_TRUE(landscape.y + landscape.height <= 135 - 22);
+
+  const ui::StatusCardRect portrait = ui::statusCardRect(135, 240);
+  TEST_ASSERT_EQUAL_INT(3, portrait.x);
+  TEST_ASSERT_EQUAL_INT(21, portrait.y);
+  TEST_ASSERT_EQUAL_INT(129, portrait.width);
+  TEST_ASSERT_EQUAL_INT(197, portrait.height);
+  TEST_ASSERT_TRUE(portrait.y + portrait.height <= 240 - 22);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -3886,5 +3902,6 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_low_battery_threshold);
   RUN_TEST(test_statusformat_ble_state_labels);
   RUN_TEST(test_fidoble_connected_is_const_bool_query);
+  RUN_TEST(test_statusformat_card_rect_both_orientations);
   return UNITY_END();
 }
