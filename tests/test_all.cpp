@@ -4230,6 +4230,10 @@ void test_settings_menu_root_navigation(void) {
   TEST_ASSERT_EQUAL_size_t(0, menu.view().selected);
   menu.next();
   TEST_ASSERT_EQUAL_size_t(1, menu.view().selected);
+  menu.next();
+  TEST_ASSERT_EQUAL_size_t(2, menu.view().selected);
+  menu.previous();
+  TEST_ASSERT_EQUAL_size_t(1, menu.view().selected);
   menu.previous();
   TEST_ASSERT_EQUAL_size_t(0, menu.view().selected);
   menu.activate();
@@ -4241,6 +4245,43 @@ void test_settings_menu_root_navigation(void) {
   TEST_ASSERT_EQUAL_STRING("Settings", menu.view().title.c_str());
   menu.previous();
   TEST_ASSERT_FALSE(menu.active());
+}
+
+void test_settings_menu_sound_toggle(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  RecordingAccountManager accounts;
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+
+  menu.open();
+  TEST_ASSERT_EQUAL_size_t(3, menu.view().items.size());
+  TEST_ASSERT_EQUAL_STRING("Sound: On", menu.view().items[1].c_str());
+  menu.next();
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Sound", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_STRING("On", menu.view().items[0].c_str());
+  TEST_ASSERT_EQUAL_STRING("Off", menu.view().items[1].c_str());
+  TEST_ASSERT_EQUAL_size_t(0, menu.view().selected);
+
+  menu.next();
+  menu.activate();
+  TEST_ASSERT_FALSE(settings.soundEnabled());
+  TEST_ASSERT_EQUAL_STRING("Settings", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_STRING("Saved", menu.view().notice.c_str());
+  TEST_ASSERT_EQUAL_STRING("Sound: Off", menu.view().items[1].c_str());
+
+  settings::SettingsMenu reopened;
+  reopened.attach(settings, accounts);
+  reopened.open();
+  reopened.next();
+  reopened.activate();
+  TEST_ASSERT_EQUAL_size_t(1, reopened.view().selected);
+  reopened.previous();  // "On" — индекс 0.
+  reopened.activate();
+  TEST_ASSERT_TRUE(settings.soundEnabled());
+  TEST_ASSERT_EQUAL_STRING("Saved", reopened.view().notice.c_str());
 }
 
 void test_settings_menu_orientation_saves_and_applies(void) {
@@ -4278,6 +4319,7 @@ void test_settings_menu_accounts_window_and_delete_one(void) {
   menu.attach(settings, accounts);
   menu.tick(0);
   menu.open();
+  menu.next();
   menu.next();
   menu.activate();
   TEST_ASSERT_EQUAL_STRING("Accounts", menu.view().title.c_str());
@@ -4329,6 +4371,7 @@ void test_settings_menu_accounts_25_window_boundaries(void) {
   menu.tick(0);
   menu.open();
   menu.next();
+  menu.next();
   menu.activate();
   TEST_ASSERT_EQUAL_STRING("Accounts", menu.view().title.c_str());
   for (int i = 0; i < 25; ++i) {
@@ -4361,6 +4404,7 @@ void test_settings_menu_delete_all_requires_confirmation(void) {
   settings::SettingsMenu menu;
   menu.attach(settings, accounts);
   menu.open();
+  menu.next();
   menu.next();
   menu.activate();
   menu.next();  // "Delete all" follows the single account.
@@ -4427,6 +4471,7 @@ void test_settings_menu_view_flags_in_all_states(void) {
   menu.previous();
   menu.previous();
   menu.next();
+  menu.next();
   menu.activate();
   TEST_ASSERT_EQUAL_size_t(0, menu.view().windowStart);
   TEST_ASSERT_FALSE(menu.view().moreAbove);
@@ -4465,6 +4510,7 @@ void test_settings_menu_list_failure_keeps_entries_and_notices(void) {
   settings::SettingsMenu menu;
   menu.attach(settings, accounts);
   menu.open();
+  menu.next();
   menu.next();
   menu.activate();
   TEST_ASSERT_EQUAL_INT(1, accounts.listCalls);
@@ -4629,6 +4675,7 @@ int main(int, char **) {
   RUN_TEST(test_settings_store_sound_defaults_on_and_roundtrip);
   RUN_TEST(test_settings_store_roundtrip_and_invalid_values);
   RUN_TEST(test_settings_menu_root_navigation);
+  RUN_TEST(test_settings_menu_sound_toggle);
   RUN_TEST(test_settings_menu_orientation_saves_and_applies);
   RUN_TEST(test_settings_menu_accounts_window_and_delete_one);
   RUN_TEST(test_settings_menu_accounts_25_window_boundaries);

@@ -45,6 +45,10 @@ const char* orientationLabel(Orientation orientation) {
   }
 }
 
+const char* soundRowLabel(bool enabled) {
+  return enabled ? "Sound: On" : "Sound: Off";
+}
+
 }  // namespace
 
 SettingsStore::SettingsStore(storage::StorageBackend& backend)
@@ -124,9 +128,11 @@ bool SettingsMenu::active() const { return state_ != State::Closed; }
 size_t SettingsMenu::itemCount() const {
   switch (state_) {
     case State::Root:
-      return 2;
+      return 3;
     case State::Orientation:
       return 3;
+    case State::Sound:
+      return 2;
     case State::Accounts:
       return entries_.size() + 1;  // The last row is "Delete all".
     case State::ConfirmOne:
@@ -211,11 +217,18 @@ void SettingsMenu::previous() {
         enterRoot(0);
       }
       return;
-    case State::Accounts:
+    case State::Sound:
       if (cursor_ > 0) {
         --cursor_;
       } else {
         enterRoot(1);
+      }
+      return;
+    case State::Accounts:
+      if (cursor_ > 0) {
+        --cursor_;
+      } else {
+        enterRoot(2);
       }
       return;
     case State::ConfirmOne:
@@ -237,6 +250,9 @@ void SettingsMenu::activate() {
       if (cursor_ == 0) {
         state_ = State::Orientation;
         cursor_ = orientationIndex(orientation_);
+      } else if (cursor_ == 1) {
+        state_ = State::Sound;
+        cursor_ = settings_ != nullptr && settings_->soundEnabled() ? 0 : 1;
       } else {
         state_ = State::Accounts;
         cursor_ = 0;
@@ -250,6 +266,13 @@ void SettingsMenu::activate() {
       orientation_ = selectedOrientation();
       const bool saved = settings_ != nullptr && settings_->save(orientation_);
       enterRoot(0);
+      setNotice(saved ? "Saved" : "Not saved");
+      return;
+    }
+    case State::Sound: {
+      const bool enabled = cursor_ == 0;
+      const bool saved = settings_ != nullptr && settings_->saveSoundEnabled(enabled);
+      enterRoot(1);
       setNotice(saved ? "Saved" : "Not saved");
       return;
     }
@@ -301,7 +324,14 @@ MenuView SettingsMenu::view() const {
   switch (state_) {
     case State::Root:
       view.title = "Settings";
-      view.items = {"Orientation", "Accounts"};
+      view.items = {"Orientation",
+                    soundRowLabel(settings_ != nullptr && settings_->soundEnabled()),
+                    "Accounts"};
+      view.footer = kRootFooter;
+      return view;
+    case State::Sound:
+      view.title = "Sound";
+      view.items = {"On", "Off"};
       view.footer = kRootFooter;
       return view;
     case State::Orientation:

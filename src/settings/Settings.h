@@ -87,7 +87,7 @@ class SettingsMenu {
   MenuView view() const;
 
  private:
-  enum class State { Closed, Root, Orientation, Accounts, ConfirmOne, ConfirmAll };
+  enum class State { Closed, Root, Orientation, Sound, Accounts, ConfirmOne, ConfirmAll };
 
   size_t itemCount() const;
   void enterRoot(size_t selected);
