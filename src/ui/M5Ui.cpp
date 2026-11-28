@@ -94,8 +94,7 @@ void M5Ui::begin() {
   }
 
   screen_ = Screen::Idle;
-  badge_ = "Bluetooth ready";
-  lines_ = {"Waiting for a client..."};
+  lines_ = ui::idleBodyLines();
   footer_ = "C hold=Power off";
   redraw();
   ready_ = true;
@@ -229,8 +228,6 @@ void M5Ui::drawScreen() {
 
   if (screen_ == Screen::Idle) {
     M5.Display.setCursor(4, ui::kStatusBarHeight + 6);
-    drawWrapped(badge_, 4);
-    M5.Display.println();
     if (!lines_.empty()) {
       drawWrapped(lines_[0], 4);
     }
@@ -271,8 +268,7 @@ void M5Ui::showIdle() {
     return;
   }
   screen_ = Screen::Idle;
-  badge_ = "Bluetooth ready";
-  lines_ = {"Waiting for a client..."};
+  lines_ = ui::idleBodyLines();
   footer_ = "C hold=Power off";
   redraw();
 }

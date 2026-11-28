@@ -162,7 +162,7 @@ git commit -m "feat: expose BLE connection state to status UI"
 - заменить текущие `drawPrompt()`, `drawStatus()`, `drawIdle()` на `drawChrome()`, `drawCard()`, `drawScreen()`, `syncChrome()`, `redraw()`, `refreshChrome()` с сигнатурами из Interfaces;
 - `drawChrome()` рисует разделитель на `y = kBarHeight`, BLE-глиф (небольшой пиксельный знак в левой части), подпись `ui::bleStateLabel(bleConnected_)`, контур батареи шириной ~14 px с заполнением по `batteryLevel_` и текст `ui::formatBatteryPercent(batteryLevel_)` справа; для заряда <= 30% заполнение красное;
 - `drawCard()` использует `M5.Display.drawRect()` с отступами 3 px, тело печатает через `drawWrapped()`, подписи `A=Confirm  B=Reject` / `C hold=Power off` выводятся у нижнего края и не перекрываются рамкой;
-- `M5Ui::begin()` после проверки размеров выставляет `Screen::Idle`, `badge_ = "Bluetooth ready"`, `lines_ = {"Waiting for a client..."}`, `footer_ = "C hold=Power off"`, вызывает `redraw()`, затем `ready_ = true`.
+- `M5Ui::begin()` после проверки размеров выставляет `Screen::Idle`, `lines_ = ui::idleBodyLines()`, `footer_ = "C hold=Power off"`, вызывает `redraw()`, затем `ready_ = true`.
 
 - [x] **Step 3: Перевести все экраны на общую отрисовку**
 
