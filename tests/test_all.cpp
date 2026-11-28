@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -27,6 +28,7 @@
 #include "../src/settings/Settings.cpp"
 #include "../src/settings/Settings.h"
 #include "../src/ui/M5Ui.h"
+#include "../src/ui/CueWaveform.h"
 #include "../src/ui/PromptCueGate.h"
 #include "../src/ui/StatusFormat.h"
 #include "../src/ui/BootLogo.h"
@@ -4548,6 +4550,24 @@ void test_prompt_cue_gate_one_cue_per_ceremony(void) {
   TEST_ASSERT_TRUE(gate.claim());
 }
 
+void test_cue_waveform_is_full_scale_square(void) {
+  TEST_ASSERT_EQUAL_size_t(8, ui::kCueWaveformLength);
+  uint8_t min = 255;
+  uint8_t max = 0;
+  for (size_t i = 0; i < ui::kCueWaveformLength; ++i) {
+    min = std::min(min, ui::kCueWaveform[i]);
+    max = std::max(max, ui::kCueWaveform[i]);
+  }
+  TEST_ASSERT_EQUAL_UINT8(0, min);
+  TEST_ASSERT_EQUAL_UINT8(255, max);
+  for (size_t i = 0; i < 4; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(0, ui::kCueWaveform[i]);
+  }
+  for (size_t i = 4; i < 8; ++i) {
+    TEST_ASSERT_EQUAL_UINT8(255, ui::kCueWaveform[i]);
+  }
+}
+
 void test_menu_row_clipping_to_width(void) {
   const auto width = [](const std::string& text) {
     return static_cast<int>(text.size()) * 10;
@@ -4700,6 +4720,7 @@ int main(int, char **) {
   RUN_TEST(test_settings_menu_list_failure_keeps_entries_and_notices);
   RUN_TEST(test_settings_hold_gate_blocks_hold_started_in_ctap);
   RUN_TEST(test_prompt_cue_gate_one_cue_per_ceremony);
+  RUN_TEST(test_cue_waveform_is_full_scale_square);
   RUN_TEST(test_menu_row_clipping_to_width);
   RUN_TEST(test_scroll_markers_reflect_window_flags);
   RUN_TEST(test_scroll_marker_placement_clears_pinned_footer);
