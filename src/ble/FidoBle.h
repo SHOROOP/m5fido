@@ -44,6 +44,10 @@ class FidoBle {
   // outside request processing are ignored.
   void sendKeepalive(uint8_t status);
 
+  // Status bar only: no host connection exists until begin() creates the
+  // GATT server.
+  bool connected() const;
+
  private:
   Impl* impl_;
 

@@ -197,6 +197,10 @@ FidoBle::~FidoBle() {
   delete impl_;
 }
 
+bool FidoBle::connected() const {
+  return impl_->server != nullptr && impl_->server->getConnectedCount() > 0;
+}
+
 void FidoBle::begin() {
   BLEDevice::init(kDeviceName);
   BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_MITM);

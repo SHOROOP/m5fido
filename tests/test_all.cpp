@@ -4,8 +4,11 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
+#include "../src/ble/FidoBle.h"
 #include "../src/ble/FidoFraming.cpp"
 #include "../src/cbor/Cbor.cpp"
 #include "../src/crypto/Crypto.h"
@@ -22,6 +25,15 @@
 #include "../src/ui/StatusFormat.h"
 
 namespace {
+
+// The UI calls connected() through a const FidoBle reference. Pin that
+// contract here; runtime BLE state is checked on hardware.
+template <typename T, typename = void>
+struct HasConstBoolConnected : std::false_type {};
+
+template <typename T>
+struct HasConstBoolConnected<T, decltype(void(std::declval<const T&>().connected()))>
+    : std::is_same<decltype(std::declval<const T&>().connected()), bool> {};
 
 util::ByteSpan spanOf(const util::Bytes& bytes) {
   return util::ByteSpan{bytes.data(), bytes.size()};
@@ -3790,6 +3802,10 @@ void test_statusformat_ble_state_labels(void) {
   TEST_ASSERT_EQUAL_STRING("connected", ui::bleStateLabel(true));
 }
 
+void test_fidoble_connected_is_const_bool_query(void) {
+  TEST_ASSERT_TRUE(HasConstBoolConnected<fido_ble::FidoBle>::value);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -3869,5 +3885,6 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_battery_percent);
   RUN_TEST(test_statusformat_low_battery_threshold);
   RUN_TEST(test_statusformat_ble_state_labels);
+  RUN_TEST(test_fidoble_connected_is_const_bool_query);
   return UNITY_END();
 }
