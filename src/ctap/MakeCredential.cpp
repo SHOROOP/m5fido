@@ -59,6 +59,7 @@ bool writeCoseKey(Writer& writer, util::ByteSpan publicKey) {
 ctap::Status Authenticator::makeCredential(
     const ctap::MakeCredentialRequest& request, util::Bytes& response) {
   response.clear();
+  ui::IdleGuard restoreIdle(ui_);
 
   if (request.clientDataHash.size() != ctap::kClientDataHashSize ||
       request.rpId.empty()) {

@@ -2067,6 +2067,99 @@ void test_makecredential_rejected_by_user(void) {
   assertNoCredentials(store);
 }
 
+void test_makecredential_restores_idle_screen_after_approval(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::MakeCredentialRequest request = baseMakeCredentialRequest();
+
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.makeCredential(request, response)));
+  TEST_ASSERT_EQUAL_UINT(1, ui.idleCalls);
+}
+
+void test_getassertion_restores_idle_screen_after_confirmation(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes key = patternedBytes(32, 7, 1);
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(id);
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_EQUAL_UINT(1, ui.idleCalls);
+}
+
+void test_makecredential_rejection_restores_idle_screen(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ui.pushResult(ui::UiResult::Rejected);
+
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_HEX8(
+      0x27, ctap::statusCode(authenticator.makeCredential(
+                baseMakeCredentialRequest(), response)));
+  TEST_ASSERT_EQUAL_UINT(1, ui.idleCalls);
+}
+
+void test_getassertion_account_picker_restores_idle_only_once(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes keyA = patternedBytes(32, 8, 1);
+  const util::Bytes keyB = patternedBytes(32, 8, 2);
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      keyA, store.makeCredentialId(spanOf(keyA), spanOf(rpHash)), "example.com",
+      "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      keyB, store.makeCredentialId(spanOf(keyB), spanOf(rpHash)), "example.com",
+      "bob")));
+
+  ui::FakeUi ui;
+  ui.selection = 1;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(
+          authenticator.getAssertion(baseGetAssertionRequest(), response)));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
+                        static_cast<int>(ui.lastPrompt));
+  TEST_ASSERT_EQUAL_UINT(1, ui.idleCalls);
+}
+
+void test_reset_restores_idle_screen_after_confirmation(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::OK),
+                        static_cast<int>(authenticator.reset()));
+  TEST_ASSERT_EQUAL_UINT(1, ui.idleCalls);
+}
+
 void test_makecredential_store_full(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -3718,6 +3811,11 @@ int main(int, char **) {
   RUN_TEST(test_makecredential_exclude_list);
   RUN_TEST(test_makecredential_unsupported_alg);
   RUN_TEST(test_makecredential_rejected_by_user);
+  RUN_TEST(test_makecredential_restores_idle_screen_after_approval);
+  RUN_TEST(test_getassertion_restores_idle_screen_after_confirmation);
+  RUN_TEST(test_makecredential_rejection_restores_idle_screen);
+  RUN_TEST(test_getassertion_account_picker_restores_idle_only_once);
+  RUN_TEST(test_reset_restores_idle_screen_after_confirmation);
   RUN_TEST(test_makecredential_store_full);
   RUN_TEST(test_getassertion_by_allow_list);
   RUN_TEST(test_getassertion_rp_id_mismatch);

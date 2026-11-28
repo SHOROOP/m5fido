@@ -143,6 +143,8 @@ class FallbackUi final : public ui::Ui {
     active().showStatus(text);
   }
 
+  void showIdle() override { active().showIdle(); }
+
  private:
   ui::Ui& active() { return usePrimary_ ? primary_ : fallback_; }
 

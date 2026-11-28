@@ -225,6 +225,8 @@ class FakeUi : public Ui {
     statuses.push_back(text);
   }
 
+  void showIdle() override { ++idleCalls; }
+
   UiResult defaultResult;
   int selection;
   int calls;
@@ -234,6 +236,7 @@ class FakeUi : public Ui {
   std::vector<std::string> shownNames;
   std::vector<std::string> statuses;
   std::vector<UiResult> script;
+  unsigned idleCalls = 0;
 
  private:
   UiResult takeResult() {

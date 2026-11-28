@@ -50,11 +50,7 @@ void M5Ui::begin() {
     return;
   }
 
-  M5.Display.fillScreen(kBlack);
-  M5.Display.setTextColor(kWhite, kBlack);
-  M5.Display.setTextSize(1);
-  M5.Display.setCursor(4, 4);
-  M5.Display.println("Bluetooth ready");
+  drawIdle();
   ready_ = true;
 }
 
@@ -117,6 +113,22 @@ void M5Ui::drawStatus(const std::string& text) {
   drawWrapped(text);
   M5.Display.setCursor(4, M5.Display.height() - 10);
   M5.Display.println("C hold=Power off");
+}
+
+void M5Ui::drawIdle() {
+  M5.Display.fillScreen(kBlack);
+  M5.Display.setTextColor(kWhite, kBlack);
+  M5.Display.setTextSize(1);
+  M5.Display.setCursor(4, 4);
+  M5.Display.println("Bluetooth ready");
+}
+
+void M5Ui::showIdle() {
+  if (!ready_) {
+    return;
+  }
+  status_.clear();
+  drawIdle();
 }
 
 void M5Ui::showStatus(const std::string& text) {

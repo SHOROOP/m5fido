@@ -45,6 +45,7 @@ std::string counterKey(const util::Bytes& credentialId) {
 ctap::Status Authenticator::getAssertion(
     const ctap::GetAssertionRequest& request, util::Bytes& response) {
   response.clear();
+  ui::IdleGuard restoreIdle(ui_);
 
   // A new command discards the previous pending sequence before any validation
   // can fail. Otherwise a rejected re-auth could leave stale assertions that a
@@ -201,6 +202,7 @@ ctap::Status Authenticator::getAssertion(
 
 ctap::Status Authenticator::getNextAssertion(util::Bytes& response) {
   response.clear();
+  ui::IdleGuard restoreIdle(ui_);
   if (canceled_ || pendingIndex_ >= pendingAssertions_.size()) {
     return ctap::Status::NOT_ALLOWED;
   }

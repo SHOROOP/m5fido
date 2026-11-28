@@ -72,6 +72,7 @@ ctap::Status Authenticator::selection(util::Bytes& response) {
 }
 
 ctap::Status Authenticator::reset() {
+  ui::IdleGuard restoreIdle(ui_);
   const ui::UiResult confirmation = ui_.confirmRegistration(
       "factory reset", "erase all credentials and PIN");
   if (confirmation == ui::UiResult::Timeout) {

@@ -39,6 +39,25 @@ class Ui {
                                          const std::string& user) = 0;
   virtual int selectAccount(const std::vector<std::string>& names) = 0;
   virtual void showStatus(const std::string& text) = 0;
+  // Return to the neutral "Bluetooth ready" screen once a CTAP operation has
+  // left its interactive phase. Default no-op keeps non-displaying Ui
+  // implementations valid.
+  virtual void showIdle() {}
+};
+
+// Scope guard used by CTAP operations that may prompt the user. It restores
+// the idle screen on every exit path (approval, rejection, timeout or error)
+// without flashing idle between an account picker and its follow-up prompt.
+class IdleGuard final {
+ public:
+  explicit IdleGuard(Ui& ui) : ui_(ui) {}
+  ~IdleGuard() { ui_.showIdle(); }
+
+  IdleGuard(const IdleGuard&) = delete;
+  IdleGuard& operator=(const IdleGuard&) = delete;
+
+ private:
+  Ui& ui_;
 };
 
 }  // namespace ui

@@ -45,6 +45,7 @@ class M5Ui final : public Ui {
                                  const std::string& user) override;
   int selectAccount(const std::vector<std::string>& names) override;
   void showStatus(const std::string& text) override;
+  void showIdle() override;
 
  private:
   UiResult confirm(const char* title, const std::string& rpId,
@@ -52,6 +53,7 @@ class M5Ui final : public Ui {
   void drawPrompt(const std::string& title, const std::string& detail,
                   const char* footer);
   void drawStatus(const std::string& text);
+  void drawIdle();
   void drawWrapped(const std::string& text);
   void sendUpNeeded() const;
   static void powerOff();
