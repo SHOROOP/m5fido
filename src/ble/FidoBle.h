@@ -8,6 +8,10 @@ namespace fido2 {
 class Authenticator;
 }  // namespace fido2
 
+namespace ui {
+class Ui;
+}  // namespace ui
+
 namespace fido_ble {
 
 // FIDO2 CTAP2-over-BLE GATT transport. All BLE/Arduino types live behind the
@@ -33,6 +37,9 @@ class FidoBle {
 
   // Drains queued requests. Call on every Arduino loop() iteration.
   void loop();
+
+  // Binds the UI used to report pairing failures on the main task.
+  void setUi(ui::Ui& ui);
 
   // Sends one already-framed BLE fragment (initiating or continuation), at most
   // CONTROL_POINT_LENGTH bytes. Responses are split with splitFrame() and each

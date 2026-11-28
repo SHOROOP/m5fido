@@ -189,12 +189,8 @@ void setup() {
   esp_err_t nvsStatus = nvs_flash_init();
   if (nvsStatus == ESP_ERR_NVS_NEW_VERSION_FOUND ||
       nvsStatus == ESP_ERR_NVS_NO_FREE_PAGES) {
-    Serial.printf("FIDO: NVS init %s; erasing and retrying\n",
+    Serial.printf("FIDO: NVS init %s; keeping data, BLE disabled\n",
                   esp_err_to_name(nvsStatus));
-    nvsStatus = nvs_flash_erase();
-    if (nvsStatus == ESP_OK) {
-      nvsStatus = nvs_flash_init();
-    }
   }
   if (nvsStatus != ESP_OK) {
     Serial.printf("FIDO: nvs_flash_init failed: %s; BLE disabled\n",
@@ -225,6 +221,7 @@ void setup() {
   } else {
     Serial.println("FIDO: M5 UI unavailable; reject-only fallback active");
   }
+  ble.setUi(fallbackUi);
 
   if (!storageReady) {
     Serial.println("FIDO: NVS backend begin failed; BLE disabled");

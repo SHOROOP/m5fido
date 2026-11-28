@@ -8,6 +8,7 @@
 #include <BLEService.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <queue>
@@ -17,6 +18,7 @@
 #include "../ctap/Ctap.h"
 #include "../ctap/Types.h"
 #include "../fido2/Authenticator.h"
+#include "../ui/Ui.h"
 #include "../util/CancelFlag.h"
 #include "FidoFraming.h"
 
@@ -59,6 +61,8 @@ struct FidoBle::Impl {
   ServerCallbacks* serverCallbacks;
   ControlPointCallbacks* controlPointCallbacks;
   SecurityCallbacks* securityCallbacks;
+  ui::Ui* ui;
+  std::atomic<bool> pairingFailed;
 
   // Guards the assembler, the request queue and the keepalive state. BLE
   // callbacks only touch these fields; CTAP work happens in loop().
@@ -183,11 +187,20 @@ class ControlPointCallbacks : public BLECharacteristicCallbacks {
 // key material is logged here.
 class SecurityCallbacks : public BLESecurityCallbacks {
  public:
+  explicit SecurityCallbacks(FidoBle::Impl& impl) : impl_(impl) {}
+
   uint32_t onPassKeyRequest() override { return 0; }
   void onPassKeyNotify(uint32_t) override {}
   bool onSecurityRequest() override { return true; }
-  void onAuthenticationComplete(esp_ble_auth_cmpl_t) override {}
+  void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) override {
+    if (!cmpl.success) {
+      impl_.pairingFailed = true;
+    }
+  }
   bool onConfirmPIN(uint32_t) override { return true; }
+
+ private:
+  FidoBle::Impl& impl_;
 };
 
 }  // namespace
@@ -199,7 +212,9 @@ FidoBle::Impl::Impl(fido2::Authenticator& auth)
       status(nullptr),
       serverCallbacks(new ServerCallbacks(*this)),
       controlPointCallbacks(new ControlPointCallbacks(*this)),
-      securityCallbacks(new SecurityCallbacks()),
+      securityCallbacks(new SecurityCallbacks(*this)),
+      ui(nullptr),
+      pairingFailed(false),
       restartAdvertising(false),
       keepaliveActive(false),
       queueDropped(false) {}
@@ -219,6 +234,8 @@ FidoBle::~FidoBle() {
 bool FidoBle::connected() const {
   return impl_->server != nullptr && impl_->server->getConnectedCount() > 0;
 }
+
+void FidoBle::setUi(ui::Ui& ui) { impl_->ui = &ui; }
 
 bool FidoBle::consumeCancelRequest() {
   // M5Ui calls this synchronously from its blocking prompt, which is inside
@@ -305,6 +322,9 @@ void FidoBle::loop() {
   }
   if (dropped) {
     Serial.println("BLE: request queue full, dropping frame");
+  }
+  if (impl_->pairingFailed.exchange(false) && impl_->ui != nullptr) {
+    impl_->ui->showStatus("Pairing failed - re-pair");
   }
 
   while (!pending.empty()) {
