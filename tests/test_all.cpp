@@ -820,6 +820,86 @@ void test_save_load_resident(void) {
   assertSameBytes(expected.credentialId, reopenedRecord.credentialId);
 }
 
+void test_credentialstore_list_and_erase_compacts(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes keyA = patternedBytes(32, 21, 1);
+  const util::Bytes keyB = patternedBytes(32, 21, 2);
+  const util::Bytes keyC = patternedBytes(32, 21, 3);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB));
+  const util::Bytes idC = store.makeCredentialId(spanOf(keyC));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyA, idA, "a.example", "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyB, idB, "b.example", "bob")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyC, idC, "c.example", "carol")));
+
+  std::vector<storage::CredentialSummary> listed;
+  TEST_ASSERT_TRUE(store.listCredentials(listed));
+  TEST_ASSERT_EQUAL_size_t(3, listed.size());
+  TEST_ASSERT_EQUAL_UINT32(1, listed[1].slot);
+  TEST_ASSERT_EQUAL_STRING("bob", listed[1].userName.c_str());
+
+  TEST_ASSERT_TRUE(store.eraseCredential(1));
+  listed.clear();
+  TEST_ASSERT_TRUE(store.listCredentials(listed));
+  TEST_ASSERT_EQUAL_size_t(2, listed.size());
+  TEST_ASSERT_EQUAL_UINT32(0, listed[0].slot);
+  TEST_ASSERT_EQUAL_UINT32(1, listed[1].slot);
+  TEST_ASSERT_EQUAL_STRING("alice", listed[0].userName.c_str());
+  TEST_ASSERT_EQUAL_STRING("carol", listed[1].userName.c_str());
+
+  storage::CredentialRecord loaded;
+  TEST_ASSERT_FALSE(store.loadByCredentialId(spanOf(idB), loaded));
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idC), loaded));
+}
+
+void test_credentialstore_erase_all_preserves_pin_and_secret(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes key = patternedBytes(32, 22, 1);
+  const util::Bytes id = store.makeCredentialId(spanOf(key));
+  const util::Bytes pin = {0x31, 0x32, 0x33, 0x34};
+  TEST_ASSERT_TRUE(store.save(sampleCredential(key, id, "a.example", "alice")));
+  TEST_ASSERT_TRUE(store.setPin(spanOf(pin)));
+
+  TEST_ASSERT_TRUE(store.eraseCredentials());
+  std::vector<storage::CredentialSummary> listed;
+  TEST_ASSERT_TRUE(store.listCredentials(listed));
+  TEST_ASSERT_EQUAL_size_t(0, listed.size());
+  TEST_ASSERT_TRUE(store.verifyPin(spanOf(pin)));
+
+  util::Bytes unwrapped;
+  TEST_ASSERT_TRUE(store.unwrapCredentialId(spanOf(id), unwrapped));
+  assertSameBytes(key, unwrapped);
+}
+
+void test_credentialstore_list_skips_corrupt_record(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes keyA = patternedBytes(32, 23, 1);
+  const util::Bytes keyB = patternedBytes(32, 23, 2);
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      keyA, store.makeCredentialId(spanOf(keyA)), "a.example", "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      keyB, store.makeCredentialId(spanOf(keyB)), "b.example", "bob")));
+
+  const util::Bytes garbage{0x01};
+  TEST_ASSERT_TRUE(backend.write("cred_1", spanOf(garbage)));
+
+  std::vector<storage::CredentialSummary> listed;
+  TEST_ASSERT_TRUE(store.listCredentials(listed));
+  TEST_ASSERT_EQUAL_size_t(1, listed.size());
+  TEST_ASSERT_EQUAL_UINT32(0, listed[0].slot);
+}
+
 void test_find_by_rp_id(void) {
   crypto::FakeCrypto fake;
   storage::MemoryStorageBackend backend;
@@ -3991,6 +4071,9 @@ int main(int, char **) {
   RUN_TEST(test_credential_id_roundtrip);
   RUN_TEST(test_credential_id_tamper);
   RUN_TEST(test_save_load_resident);
+  RUN_TEST(test_credentialstore_list_and_erase_compacts);
+  RUN_TEST(test_credentialstore_erase_all_preserves_pin_and_secret);
+  RUN_TEST(test_credentialstore_list_skips_corrupt_record);
   RUN_TEST(test_find_by_rp_id);
   RUN_TEST(test_pin_retry_lock);
   RUN_TEST(test_factory_reset_clears_all);

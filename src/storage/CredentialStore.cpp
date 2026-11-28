@@ -421,6 +421,75 @@ bool CredentialStore::findByRpId(const std::string& rpId,
   return true;
 }
 
+bool CredentialStore::listCredentials(std::vector<CredentialSummary>& out) {
+  out.clear();
+  if (!ensureSecret()) {
+    return false;
+  }
+  uint32_t total = 0;
+  if (!count(total)) {
+    return false;
+  }
+  for (uint32_t i = 0; i < total; ++i) {
+    CredentialRecord candidate;
+    if (!readRecord(i, candidate)) {
+      continue;
+    }
+    out.push_back(CredentialSummary{i, candidate.rpId, candidate.userName,
+                                    candidate.userDisplayName});
+  }
+  return true;
+}
+
+bool CredentialStore::eraseCredential(uint32_t slot) {
+  if (!ensureSecret()) {
+    return false;
+  }
+  uint32_t total = 0;
+  if (!count(total) || slot >= total) {
+    return false;
+  }
+
+  std::vector<CredentialRecord> survivors;
+  survivors.reserve(total - 1);
+  for (uint32_t i = 0; i < total; ++i) {
+    if (i == slot) {
+      continue;
+    }
+    CredentialRecord candidate;
+    if (readRecord(i, candidate)) {
+      survivors.push_back(candidate);
+    }
+  }
+
+  bool ok = true;
+  for (uint32_t i = 0; i < total; ++i) {
+    ok = backend_.erase(recordKey(i).c_str()) && ok;
+  }
+  for (size_t i = 0; i < survivors.size(); ++i) {
+    ok = writeRecord(static_cast<uint32_t>(i), survivors[i]) && ok;
+  }
+  if (!ok) {
+    return false;
+  }
+  return writeCount(static_cast<uint32_t>(survivors.size()));
+}
+
+bool CredentialStore::eraseCredentials() {
+  uint32_t total = 0;
+  if (!count(total)) {
+    return false;
+  }
+  bool ok = true;
+  for (uint32_t i = 0; i < total; ++i) {
+    ok = backend_.erase(recordKey(i).c_str()) && ok;
+  }
+  if (!ok) {
+    return false;
+  }
+  return writeCount(0);
+}
+
 bool CredentialStore::updateSignCount(util::ByteSpan id, uint32_t signCount) {
   if (!ensureSecret() || id.data == nullptr || id.size == 0) {
     return false;

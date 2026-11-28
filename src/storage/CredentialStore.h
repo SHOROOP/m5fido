@@ -27,6 +27,15 @@ struct CredentialRecord {
   CredentialRecord() : signCount(0), discoverable(false) {}
 };
 
+// Public metadata for the on-device account manager. No key material is
+// exposed; `slot` is the stored record index used by eraseCredential().
+struct CredentialSummary {
+  uint32_t slot;
+  std::string rpId;
+  std::string userName;
+  std::string displayName;
+};
+
 // Owns the device secret, the self-contained credential-ID format and the PIN
 // state. All randomness, hashing and AEAD operations go through the injected
 // Crypto instance so native tests can use a deterministic fake.
@@ -56,6 +65,13 @@ class CredentialStore {
   bool loadByCredentialId(util::ByteSpan id, CredentialRecord& record);
   bool findByRpId(const std::string& rpId,
                   std::vector<CredentialRecord>& records);
+
+  // On-device account management. Both erase operations touch only record
+  // keys and the record count; PIN state and the device secret survive.
+  bool listCredentials(std::vector<CredentialSummary>& out);
+  bool eraseCredential(uint32_t slot);
+  bool eraseCredentials();
+
   bool updateSignCount(util::ByteSpan id, uint32_t signCount);
 
   bool setPin(util::ByteSpan pin);
