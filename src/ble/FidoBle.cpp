@@ -102,8 +102,9 @@ struct FidoBle::Impl {
     request.payload = assembler.payload();
     assembler.reset();
 
-    // A new CTAP request supersedes a cancel from a previous host interaction;
-    // a cancel that arrives after it sets the flag again on its own write.
+    // A new CTAP request supersedes a cancel from a previous host interaction,
+    // including a disconnect while idle: the flag is cleared before any new
+    // prompt starts. A cancel that arrives after this write sets it again.
     if (request.cmd == CMD_CANCEL) {
       hostCancel.request();
     } else if (request.cmd == CMD_MSG) {
@@ -220,6 +221,9 @@ bool FidoBle::connected() const {
 }
 
 bool FidoBle::consumeCancelRequest() {
+  // M5Ui calls this synchronously from its blocking prompt, which is inside
+  // ctap::dispatch() on this same loop() task. BLE callbacks only set the
+  // atomic flag, so auth.cancel() cannot race with an active dispatch here.
   if (!impl_->hostCancel.consume()) {
     return false;
   }
