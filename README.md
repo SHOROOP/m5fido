@@ -96,7 +96,7 @@ python -m platformio run -e m5stack-stickc-plus2 -t erase
 
 ## Тесты
 
-Нативные тесты (127 тестов, включая `test_dispatch_selection`) не требуют
+Нативные тесты (128 тестов, включая `test_dispatch_selection`) не требуют
 железной платы. На Windows перед запуском добавьте MinGW-w64 в `PATH`:
 
 ```powershell
