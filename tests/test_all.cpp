@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <new>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -128,9 +129,13 @@ class RecordingAccountManager final : public settings::AccountManager {
   int eraseCalls = 0;
   int eraseAllCalls = 0;
   uint32_t erasedSlot = 0;
+  bool listOk = true;
 
   bool list(std::vector<settings::AccountEntry>& out) override {
     ++listCalls;
+    if (!listOk) {
+      return false;
+    }
     out = entries;
     return true;
   }
@@ -4066,6 +4071,9 @@ void test_settings_menu_root_navigation(void) {
   TEST_ASSERT_EQUAL_size_t(0, menu.view().selected);
   menu.activate();
   TEST_ASSERT_EQUAL_STRING("Orientation", menu.view().title.c_str());
+  // Landscape A is preselected, so C steps back to Portrait before exiting.
+  menu.previous();
+  TEST_ASSERT_EQUAL_STRING("Orientation", menu.view().title.c_str());
   menu.previous();
   TEST_ASSERT_EQUAL_STRING("Settings", menu.view().title.c_str());
   menu.previous();
@@ -4187,6 +4195,109 @@ void test_credential_account_manager_maps_store_records(void) {
   std::vector<storage::CredentialSummary> remaining;
   TEST_ASSERT_TRUE(store.listCredentials(remaining));
   TEST_ASSERT_EQUAL_size_t(0, remaining.size());
+}
+
+void test_menu_view_scalars_are_default_initialized(void) {
+  alignas(settings::MenuView) unsigned char storage[sizeof(settings::MenuView)];
+  std::memset(storage, 0xAA, sizeof(storage));
+  settings::MenuView* view = new (storage) settings::MenuView;
+  TEST_ASSERT_EQUAL_size_t(0, view->selected);
+  TEST_ASSERT_EQUAL_size_t(0, view->windowStart);
+  TEST_ASSERT_FALSE(view->moreAbove);
+  TEST_ASSERT_FALSE(view->moreBelow);
+  TEST_ASSERT_TRUE(view->orientation == settings::kDefaultOrientation);
+  view->~MenuView();
+}
+
+void test_settings_menu_view_flags_in_all_states(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  RecordingAccountManager accounts;
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+  menu.tick(0);
+  menu.open();
+  TEST_ASSERT_EQUAL_size_t(0, menu.view().windowStart);
+  TEST_ASSERT_FALSE(menu.view().moreAbove);
+  TEST_ASSERT_FALSE(menu.view().moreBelow);
+  menu.activate();
+  TEST_ASSERT_EQUAL_size_t(0, menu.view().windowStart);
+  TEST_ASSERT_FALSE(menu.view().moreAbove);
+  TEST_ASSERT_FALSE(menu.view().moreBelow);
+  menu.previous();
+  menu.previous();
+  menu.next();
+  menu.activate();
+  TEST_ASSERT_EQUAL_size_t(0, menu.view().windowStart);
+  TEST_ASSERT_FALSE(menu.view().moreAbove);
+  TEST_ASSERT_FALSE(menu.view().moreBelow);
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Delete all accounts?", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_size_t(0, menu.view().windowStart);
+  TEST_ASSERT_FALSE(menu.view().moreAbove);
+  TEST_ASSERT_FALSE(menu.view().moreBelow);
+}
+
+void test_settings_menu_orientation_preselects_current(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  TEST_ASSERT_TRUE(settings.save(settings::Orientation::LandscapeB));
+  RecordingAccountManager accounts;
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+  menu.open();
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Orientation", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_size_t(2, menu.view().selected);
+}
+
+void test_settings_menu_list_failure_keeps_entries_and_notices(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  RecordingAccountManager accounts;
+  settings::AccountEntry entry;
+  entry.slot = 7;
+  entry.rpId = "a.example";
+  entry.userName = "alice";
+  accounts.entries.push_back(entry);
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+  menu.open();
+  menu.next();
+  menu.activate();
+  TEST_ASSERT_EQUAL_INT(1, accounts.listCalls);
+  menu.previous();  // Back to Root; the snapshot must survive navigation.
+  accounts.listOk = false;
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Accounts", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_INT(2, accounts.listCalls);
+  TEST_ASSERT_EQUAL_STRING("List failed", menu.view().notice.c_str());
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Delete account?", menu.view().title.c_str());
+  menu.activate();
+  TEST_ASSERT_EQUAL_UINT32(7, accounts.erasedSlot);
+}
+
+void test_settings_hold_gate_blocks_hold_started_in_ctap(void) {
+  TEST_ASSERT_FALSE(ui::settingsHoldAllowed(true, true, false, true, true));
+  TEST_ASSERT_FALSE(ui::settingsHoldAllowed(true, true, false, true, false));
+  TEST_ASSERT_FALSE(ui::settingsHoldAllowed(false, true, false, false, true));
+  TEST_ASSERT_FALSE(ui::settingsHoldAllowed(true, false, false, false, true));
+  TEST_ASSERT_FALSE(ui::settingsHoldAllowed(true, true, true, false, true));
+  TEST_ASSERT_TRUE(ui::settingsHoldAllowed(true, true, false, false, true));
+}
+
+void test_menu_row_clipping_to_width(void) {
+  const auto width = [](const std::string& text) {
+    return static_cast<int>(text.size()) * 10;
+  };
+  TEST_ASSERT_EQUAL_STRING("abcdef",
+                           ui::clipLineToWidth("abcdef", 100, width).c_str());
+  TEST_ASSERT_EQUAL_STRING("ab...",
+                           ui::clipLineToWidth("abcdefgh", 50, width).c_str());
 }
 
 void test_idle_body_has_no_ble_status_duplicate(void) {
@@ -4318,6 +4429,12 @@ int main(int, char **) {
   RUN_TEST(test_settings_menu_accounts_window_and_delete_one);
   RUN_TEST(test_settings_menu_delete_all_requires_confirmation);
   RUN_TEST(test_credential_account_manager_maps_store_records);
+  RUN_TEST(test_menu_view_scalars_are_default_initialized);
+  RUN_TEST(test_settings_menu_view_flags_in_all_states);
+  RUN_TEST(test_settings_menu_orientation_preselects_current);
+  RUN_TEST(test_settings_menu_list_failure_keeps_entries_and_notices);
+  RUN_TEST(test_settings_hold_gate_blocks_hold_started_in_ctap);
+  RUN_TEST(test_menu_row_clipping_to_width);
   RUN_TEST(test_statusformat_status_bar_update_stays_above_prompt_card);
   RUN_TEST(test_statusformat_footer_update_starts_at_card_bottom);
   RUN_TEST(test_statusformat_wrap_text_by_width);

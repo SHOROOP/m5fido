@@ -137,4 +137,28 @@ inline const char* bleStateLabel(bool connected) {
   return connected ? "connected" : "advertising";
 }
 
+// A hold that began while a CTAP screen was active must not open settings on
+// release after that screen closes. `holdBlocked` stays set until A is seen
+// released with no pending hold event.
+inline bool settingsHoldAllowed(bool idle, bool enabled, bool menuActive,
+                                bool holdBlocked, bool holdDetected) {
+  return idle && enabled && !menuActive && !holdBlocked && holdDetected;
+}
+
+// Shorten a single menu row to the card width without changing its row count,
+// so the selected-row highlight keeps pointing at the same menu item.
+template <typename Measure>
+std::string clipLineToWidth(const std::string& text, int maxWidth,
+                            Measure measure) {
+  if (maxWidth <= 0 || measure(text) <= maxWidth) {
+    return text;
+  }
+  const std::string ellipsis = "...";
+  std::string clipped = text;
+  while (!clipped.empty() && measure(clipped + ellipsis) > maxWidth) {
+    clipped.pop_back();
+  }
+  return clipped + ellipsis;
+}
+
 }  // namespace ui

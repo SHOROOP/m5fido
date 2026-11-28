@@ -22,6 +22,17 @@ Orientation orientationAt(size_t index) {
   }
 }
 
+size_t orientationIndex(Orientation orientation) {
+  switch (orientation) {
+    case Orientation::Portrait:
+      return 0;
+    case Orientation::LandscapeA:
+      return 1;
+    default:
+      return 2;
+  }
+}
+
 const char* orientationLabel(Orientation orientation) {
   switch (orientation) {
     case Orientation::Portrait:
@@ -109,17 +120,22 @@ size_t SettingsMenu::itemCount() const {
 void SettingsMenu::enterRoot(size_t selected) {
   state_ = State::Root;
   cursor_ = selected;
-  entries_.clear();
+  // Keep the last account snapshot: a later list() failure must not erase what
+  // the user already saw in this menu session.
 }
 
-void SettingsMenu::refreshAccounts() {
-  entries_.clear();
-  if (accounts_ != nullptr) {
-    std::vector<AccountEntry> listed;
-    if (accounts_->list(listed)) {
-      entries_ = listed;
-    }
+bool SettingsMenu::refreshAccounts() {
+  if (accounts_ == nullptr) {
+    return false;
   }
+  std::vector<AccountEntry> listed;
+  if (!accounts_->list(listed)) {
+    // Keep the previous snapshot: a read failure must not look like an empty
+    // account store. The caller reports it with a notice instead.
+    return false;
+  }
+  entries_ = listed;
+  return true;
 }
 
 void SettingsMenu::setNotice(const char* text) {
@@ -200,11 +216,13 @@ void SettingsMenu::activate() {
     case State::Root:
       if (cursor_ == 0) {
         state_ = State::Orientation;
-        cursor_ = 0;
+        cursor_ = orientationIndex(orientation_);
       } else {
         state_ = State::Accounts;
         cursor_ = 0;
-        refreshAccounts();
+        if (!refreshAccounts()) {
+          setNotice("List failed");
+        }
       }
       return;
     case State::Orientation: {

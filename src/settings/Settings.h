@@ -41,11 +41,11 @@ class AccountManager {
 struct MenuView {
   std::string title;
   std::vector<std::string> items;
-  size_t selected;
-  size_t windowStart;
-  bool moreAbove;
-  bool moreBelow;
-  Orientation orientation;
+  size_t selected = 0;
+  size_t windowStart = 0;
+  bool moreAbove = false;
+  bool moreBelow = false;
+  Orientation orientation = kDefaultOrientation;
   std::string footer;
   std::string notice;
 };
@@ -87,7 +87,7 @@ class SettingsMenu {
 
   size_t itemCount() const;
   void enterRoot(size_t selected);
-  void refreshAccounts();
+  bool refreshAccounts();
   void setNotice(const char* text);
   void clearNotice() { notice_.clear(); }
   Orientation selectedOrientation() const;

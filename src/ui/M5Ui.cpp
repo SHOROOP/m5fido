@@ -109,11 +109,21 @@ void M5Ui::begin(settings::SettingsStore& settings,
 }
 
 void M5Ui::poll() {
-  if (!ready_ || settings_ == nullptr || !settings_->enabled() ||
-      screen_ != Screen::Idle || menu_.active()) {
+  const bool holdDetected =
+      M5.BtnA.wasHold() || M5.BtnA.wasReleaseFor(kSettingsHoldMs);
+  // An A hold that started on a CTAP screen stays suppressed until A is fully
+  // released and its hold event has passed; otherwise the release after the
+  // prompt would look like a fresh idle gesture.
+  if (settingsHoldBlocked_) {
+    if (!M5.BtnA.isPressed() && !holdDetected) {
+      settingsHoldBlocked_ = false;
+    }
     return;
   }
-  if (!M5.BtnA.wasHold() && !M5.BtnA.wasReleaseFor(kSettingsHoldMs)) {
+  if (!ui::settingsHoldAllowed(
+          ready_ && screen_ == Screen::Idle,
+          settings_ != nullptr && settings_->enabled(), menu_.active(),
+          settingsHoldBlocked_, holdDetected)) {
     return;
   }
   menu_.open();
@@ -216,16 +226,17 @@ void M5Ui::drawMenu(const settings::MenuView& view) {
   }
 
   std::vector<std::string> rows;
-  rows.push_back(view.title);
+  rows.push_back(ui::clipLineToWidth(view.title, maxWidth, measureTextWidth));
   int selectedRow = -1;
   for (size_t i = 0; i < view.items.size(); ++i) {
-    rows.push_back(view.items[i]);
+    rows.push_back(
+        ui::clipLineToWidth(view.items[i], maxWidth, measureTextWidth));
     if (i == view.selected) {
       selectedRow = static_cast<int>(rows.size()) - 1;
     }
   }
   if (!view.notice.empty()) {
-    rows.push_back(view.notice);
+    rows.push_back(ui::clipLineToWidth(view.notice, maxWidth, measureTextWidth));
   }
   const std::vector<std::string> fitted =
       ui::fitCardLines(rows, maxLines, maxWidth, measureTextWidth);
@@ -441,6 +452,7 @@ void M5Ui::showStatus(const std::string& text) {
     return;
   }
   menu_.close();
+  settingsHoldBlocked_ = true;
   screen_ = Screen::Status;
   badge_ = "Status";
   lines_ = {text};
@@ -456,6 +468,7 @@ ui::UiResult M5Ui::confirm(const char* title, const std::string& rpId,
     return UiResult::Rejected;
   }
   menu_.close();
+  settingsHoldBlocked_ = true;
   screen_ = Screen::Prompt;
   badge_ = title;
   lines_ = {rpId, std::string("User: ") + user};
@@ -511,6 +524,7 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
     return kAccountRejected;
   }
   menu_.close();
+  settingsHoldBlocked_ = true;
 
   size_t index = 0;
   const uint32_t start = millis();

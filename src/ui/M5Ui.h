@@ -86,6 +86,7 @@ class M5Ui final : public Ui {
   int batteryLevel_ = -1;
   bool bleConnected_ = false;
   bool ready_;
+   bool settingsHoldBlocked_ = false;
    settings::SettingsStore* settings_ = nullptr;
    settings::CredentialAccountManager* accounts_ = nullptr;
    settings::SettingsMenu menu_;
