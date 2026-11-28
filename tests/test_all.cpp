@@ -28,6 +28,7 @@
 #include "../src/settings/Settings.h"
 #include "../src/ui/M5Ui.h"
 #include "../src/ui/StatusFormat.h"
+#include "../src/ui/BootLogo.h"
 #include "../src/util/CancelFlag.h"
 
 namespace {
@@ -4052,6 +4053,94 @@ void test_settings_store_roundtrip_and_invalid_values(void) {
   TEST_ASSERT_TRUE(store.load() == settings::Orientation::LandscapeA);
 }
 
+void test_boot_logo_landscape_layout_matches_mockup(void) {
+  const auto layout = ui::boot::layoutFor(240, 135);
+  TEST_ASSERT_EQUAL_INT(86, layout.shield[0].x);
+  TEST_ASSERT_EQUAL_INT(12, layout.shield[0].y);
+  TEST_ASSERT_EQUAL_INT(139, layout.shield[1].x);
+  TEST_ASSERT_EQUAL_INT(134, layout.shield[2].x);
+  TEST_ASSERT_EQUAL_INT(104, layout.shield[3].y);
+  TEST_ASSERT_EQUAL_INT(33, layout.shield[5].x);
+  TEST_ASSERT_EQUAL_INT(58, layout.ears[0].x);
+  TEST_ASSERT_EQUAL_INT(12, layout.ears[0].width);
+  TEST_ASSERT_EQUAL_INT(56, layout.head.width);
+  TEST_ASSERT_EQUAL_INT(36, layout.head.height);
+  TEST_ASSERT_EQUAL_INT(78, layout.nose.x);
+  TEST_ASSERT_EQUAL_INT(62, layout.nose.y);
+  TEST_ASSERT_EQUAL_INT(86, layout.keyRoot.x);
+  TEST_ASSERT_EQUAL_INT(119, layout.keyTipY);
+  TEST_ASSERT_EQUAL_INT(112, layout.keyToothY);
+  TEST_ASSERT_EQUAL_INT(96, layout.keyToothEndX);
+  TEST_ASSERT_EQUAL_INT(188, layout.name.centerX);
+  TEST_ASSERT_EQUAL_INT(74, layout.name.y);
+  TEST_ASSERT_EQUAL_INT(188, layout.caption.centerX);
+  TEST_ASSERT_EQUAL_INT(90, layout.caption.y);
+}
+
+void test_boot_logo_portrait_layout_matches_mockup(void) {
+  const auto layout = ui::boot::layoutFor(135, 240);
+  TEST_ASSERT_EQUAL_INT(67, layout.shield[0].x);
+  TEST_ASSERT_EQUAL_INT(28, layout.shield[0].y);
+  TEST_ASSERT_EQUAL_INT(119, layout.shield[1].x);
+  TEST_ASSERT_EQUAL_INT(15, layout.shield[5].x);
+  TEST_ASSERT_EQUAL_INT(39, layout.ears[0].x);
+  TEST_ASSERT_EQUAL_INT(47, layout.ears[0].y);
+  TEST_ASSERT_EQUAL_INT(39, layout.head.x);
+  TEST_ASSERT_EQUAL_INT(59, layout.head.y);
+  TEST_ASSERT_EQUAL_INT(59, layout.nose.x);
+  TEST_ASSERT_EQUAL_INT(81, layout.nose.y);
+  TEST_ASSERT_EQUAL_INT(67, layout.keyRoot.x);
+  TEST_ASSERT_EQUAL_INT(126, layout.keyRoot.y);
+  TEST_ASSERT_EQUAL_INT(146, layout.keyTipY);
+  TEST_ASSERT_EQUAL_INT(138, layout.keyToothY);
+  TEST_ASSERT_EQUAL_INT(77, layout.keyToothEndX);
+  TEST_ASSERT_EQUAL_INT(67, layout.name.centerX);
+  TEST_ASSERT_EQUAL_INT(180, layout.name.y);
+  TEST_ASSERT_EQUAL_INT(67, layout.caption.centerX);
+  TEST_ASSERT_EQUAL_INT(198, layout.caption.y);
+}
+
+void test_boot_logo_face_fits_shield_and_nose_inside_head(void) {
+  for (const auto& layout : {ui::boot::layoutFor(240, 135),
+                             ui::boot::layoutFor(135, 240)}) {
+    TEST_ASSERT_TRUE(layout.dogBox.x - layout.shieldBox.x >= 8);
+    TEST_ASSERT_TRUE(layout.shieldBox.x + layout.shieldBox.width -
+                         (layout.dogBox.x + layout.dogBox.width) >= 8);
+    TEST_ASSERT_TRUE(layout.dogBox.y - layout.shieldBox.y >= 8);
+    TEST_ASSERT_TRUE(layout.shieldBox.y + layout.shieldBox.height -
+                         (layout.dogBox.y + layout.dogBox.height) >= 8);
+    TEST_ASSERT_TRUE(layout.nose.x >= layout.head.x);
+    TEST_ASSERT_TRUE(layout.nose.x + layout.nose.width <=
+                     layout.head.x + layout.head.width);
+    TEST_ASSERT_TRUE(layout.nose.y >= layout.head.y);
+    TEST_ASSERT_TRUE(layout.nose.y + layout.nose.height <=
+                     layout.head.y + layout.head.height);
+  }
+}
+
+void test_boot_logo_landscape_text_clears_shield(void) {
+  const auto wide = ui::boot::layoutFor(240, 135);
+  // Font0 is 6 px per character: "m5fido" = 36, "SECURE KEY" = 60.
+  TEST_ASSERT_TRUE(wide.caption.centerX - 30 -
+                       (wide.shieldBox.x + wide.shieldBox.width) >= 10);
+  TEST_ASSERT_TRUE(wide.name.centerX - 18 -
+                       (wide.shieldBox.x + wide.shieldBox.width) >= 10);
+  const auto tall = ui::boot::layoutFor(135, 240);
+  TEST_ASSERT_TRUE(tall.caption.centerX - 30 >= 0);
+  TEST_ASSERT_TRUE(tall.name.centerX - 18 >= 0);
+  TEST_ASSERT_TRUE(tall.caption.centerX + 30 <= 135);
+  TEST_ASSERT_TRUE(tall.name.centerX + 18 <= 135);
+}
+
+void test_boot_logo_layout_selects_by_axes(void) {
+  const auto wide = ui::boot::layoutFor(240, 135);
+  const auto tall = ui::boot::layoutFor(135, 240);
+  TEST_ASSERT_EQUAL_INT(86, wide.shield[0].x);
+  TEST_ASSERT_EQUAL_INT(188, wide.caption.centerX);
+  TEST_ASSERT_EQUAL_INT(67, tall.shield[0].x);
+  TEST_ASSERT_EQUAL_INT(67, tall.caption.centerX);
+}
+
 void test_scroll_marker_placement_clears_pinned_footer(void) {
   const auto font0Width = [](const std::string& text) {
     return static_cast<int>(text.size()) * 6;
@@ -4498,6 +4587,11 @@ int main(int, char **) {
   RUN_TEST(test_menu_row_clipping_to_width);
   RUN_TEST(test_scroll_markers_reflect_window_flags);
   RUN_TEST(test_scroll_marker_placement_clears_pinned_footer);
+  RUN_TEST(test_boot_logo_landscape_layout_matches_mockup);
+  RUN_TEST(test_boot_logo_portrait_layout_matches_mockup);
+  RUN_TEST(test_boot_logo_face_fits_shield_and_nose_inside_head);
+  RUN_TEST(test_boot_logo_landscape_text_clears_shield);
+  RUN_TEST(test_boot_logo_layout_selects_by_axes);
   RUN_TEST(test_statusformat_status_bar_update_stays_above_prompt_card);
   RUN_TEST(test_statusformat_footer_update_starts_at_card_bottom);
   RUN_TEST(test_statusformat_wrap_text_by_width);
