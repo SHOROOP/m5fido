@@ -14,6 +14,34 @@ struct StatusCardRect {
   int height;
 };
 
+// Region redrawn when only the battery/BLE indicators change. It stops above
+// the request card so a status update never clears the prompt text.
+struct StatusBarRect {
+  int x;
+  int y;
+  int width;
+  int height;
+};
+
+// Region redrawn when only the account-picker countdown changes. It starts at
+// the card's bottom edge, leaving the card frame and its text untouched.
+struct FooterRect {
+  int x;
+  int y;
+  int width;
+  int height;
+};
+
+inline StatusBarRect statusBarRect(int displayWidth) {
+  return {0, 0, displayWidth, kStatusBarHeight};
+}
+
+constexpr int kFooterHeight = 22;
+
+inline FooterRect footerRect(int displayWidth, int displayHeight) {
+  return {0, displayHeight - kFooterHeight, displayWidth, kFooterHeight};
+}
+
 // Geometry for the request card: keep the status bar and the two footer lines
 // clear on both 240x135 and 135x240 displays.
 inline StatusCardRect statusCardRect(int displayWidth, int displayHeight) {

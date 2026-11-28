@@ -3907,6 +3907,36 @@ void test_statusformat_card_rect_both_orientations(void) {
   TEST_ASSERT_TRUE(portrait.y + portrait.height <= 240 - 22);
 }
 
+void test_statusformat_status_bar_update_stays_above_prompt_card(void) {
+  const ui::StatusBarRect bar = ui::statusBarRect(240);
+  TEST_ASSERT_EQUAL_INT(0, bar.x);
+  TEST_ASSERT_EQUAL_INT(0, bar.y);
+  TEST_ASSERT_EQUAL_INT(240, bar.width);
+  TEST_ASSERT_EQUAL_INT(18, bar.height);
+  TEST_ASSERT_TRUE(bar.y + bar.height <= ui::statusCardRect(240, 135).y);
+  TEST_ASSERT_TRUE(bar.y + bar.height <= ui::statusCardRect(135, 240).y);
+}
+
+void test_statusformat_footer_update_starts_at_card_bottom(void) {
+  const ui::FooterRect landscape = ui::footerRect(240, 135);
+  TEST_ASSERT_EQUAL_INT(0, landscape.x);
+  TEST_ASSERT_EQUAL_INT(113, landscape.y);
+  TEST_ASSERT_EQUAL_INT(240, landscape.width);
+  TEST_ASSERT_EQUAL_INT(22, landscape.height);
+  const ui::StatusCardRect landscapeCard = ui::statusCardRect(240, 135);
+  TEST_ASSERT_EQUAL_INT(landscapeCard.y + landscapeCard.height, landscape.y);
+  TEST_ASSERT_EQUAL_INT(135, landscape.y + landscape.height);
+
+  const ui::FooterRect portrait = ui::footerRect(135, 240);
+  TEST_ASSERT_EQUAL_INT(0, portrait.x);
+  TEST_ASSERT_EQUAL_INT(218, portrait.y);
+  TEST_ASSERT_EQUAL_INT(135, portrait.width);
+  TEST_ASSERT_EQUAL_INT(22, portrait.height);
+  const ui::StatusCardRect portraitCard = ui::statusCardRect(135, 240);
+  TEST_ASSERT_EQUAL_INT(portraitCard.y + portraitCard.height, portrait.y);
+  TEST_ASSERT_EQUAL_INT(240, portrait.y + portrait.height);
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -3988,6 +4018,8 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_ble_state_labels);
   RUN_TEST(test_fidoble_connected_is_const_bool_query);
   RUN_TEST(test_statusformat_card_rect_both_orientations);
+  RUN_TEST(test_statusformat_status_bar_update_stays_above_prompt_card);
+  RUN_TEST(test_statusformat_footer_update_starts_at_card_bottom);
   RUN_TEST(test_statusformat_wrap_text_by_width);
   RUN_TEST(test_statusformat_fit_card_lines_budget);
   RUN_TEST(test_cancelflag_consume_clears_pending_request);

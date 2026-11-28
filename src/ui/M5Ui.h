@@ -53,6 +53,8 @@ class M5Ui final : public Ui {
   UiResult confirm(const char* title, const std::string& rpId,
                    const std::string& user);
   void drawChrome();
+  void drawStatusBar();
+  void drawFooter(const char* footer);
   void drawCard(const char* badge, const std::vector<std::string>& lines,
                 const char* footer);
   void drawScreen();

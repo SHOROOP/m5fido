@@ -131,12 +131,13 @@ void M5Ui::drawWrapped(const std::string& text, int x) {
   }
 }
 
-void M5Ui::drawChrome() {
+void M5Ui::drawStatusBar() {
   const int width = M5.Display.width();
-  M5.Display.fillScreen(kBlack);
+  const ui::StatusBarRect rect = ui::statusBarRect(width);
+  M5.Display.fillRect(rect.x, rect.y, rect.width, rect.height, kBlack);
   M5.Display.setTextColor(kWhite, kBlack);
   M5.Display.setTextSize(1);
-  M5.Display.drawFastHLine(0, ui::kStatusBarHeight, width, kDim);
+  M5.Display.drawFastHLine(rect.x, rect.y + rect.height, rect.width, kDim);
 
   drawBleIcon(4, 4, bleConnected_ ? kBlue : kDim);
   M5.Display.setCursor(14, 4);
@@ -150,6 +151,26 @@ void M5Ui::drawChrome() {
   drawBatteryIcon(batteryX, 4, batteryLevel_, color);
   M5.Display.setCursor(batteryX + 16, 4);
   M5.Display.print(ui::formatBatteryPercent(batteryLevel_).c_str());
+}
+
+void M5Ui::drawChrome() {
+  M5.Display.fillScreen(kBlack);
+  drawStatusBar();
+}
+
+void M5Ui::drawFooter(const char* footer) {
+  const int height = M5.Display.height();
+  const ui::FooterRect rect = ui::footerRect(M5.Display.width(), height);
+  M5.Display.fillRect(rect.x, rect.y, rect.width, rect.height, kBlack);
+  M5.Display.setTextColor(kWhite, kBlack);
+  M5.Display.setTextSize(1);
+
+  if (footer != nullptr && footer[0] != '\0') {
+    M5.Display.setCursor(4, height - 16);
+    M5.Display.print(footer);
+  }
+  M5.Display.setCursor(4, height - 8);
+  M5.Display.print("C hold=Power off");
 }
 
 void M5Ui::drawCard(const char* badge, const std::vector<std::string>& lines,
@@ -198,12 +219,7 @@ void M5Ui::drawCard(const char* badge, const std::vector<std::string>& lines,
     M5.Display.println();
   }
 
-  if (footer[0] != '\0') {
-    M5.Display.setCursor(4, height - 16);
-    M5.Display.print(footer);
-  }
-  M5.Display.setCursor(4, height - 8);
-  M5.Display.print("C hold=Power off");
+  drawFooter(footer);
 }
 
 void M5Ui::drawScreen() {
@@ -244,7 +260,9 @@ void M5Ui::refreshChrome() {
   if (level != batteryLevel_ || connected != bleConnected_) {
     batteryLevel_ = level;
     bleConnected_ = connected;
-    drawScreen();
+    // Only the indicators changed; redrawing the whole screen here would blank
+    // the confirmation card every time the battery reading jitters.
+    drawStatusBar();
   }
 }
 
@@ -339,11 +357,15 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
   size_t index = 0;
   const uint32_t start = millis();
   uint32_t lastKeepalive = start;
-  uint32_t lastShownSecond = 0;
+  uint32_t lastShownSecond = (ui::UI_TIMEOUT_MS + 999u) / 1000u;
+  char initialFooter[48];
+  std::snprintf(initialFooter, sizeof(initialFooter),
+                "A=OK B=Next C=Prev %lus",
+                static_cast<unsigned long>(lastShownSecond));
   screen_ = Screen::Prompt;
   badge_ = "Select account 1/" + std::to_string(names.size());
   lines_ = {names[0]};
-  footer_ = "A=OK B=Next C=Prev 30s";
+  footer_ = initialFooter;
   redraw();
   sendUpNeeded();
 
@@ -394,10 +416,10 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
     bool changed = confirmPress == PressResult::Changed;
     changed = applyButton(1, M5.BtnB.wasClicked()) == PressResult::Changed || changed;
     changed = applyButton(2, M5.BtnC.wasClicked()) == PressResult::Changed || changed;
-    if (changed || remainingSecond != lastShownSecond) {
-      char footer[48];
-      std::snprintf(footer, sizeof(footer), "A=OK B=Next C=Prev %lus",
-                    static_cast<unsigned long>(remainingSecond));
+    char footer[48];
+    std::snprintf(footer, sizeof(footer), "A=OK B=Next C=Prev %lus",
+                  static_cast<unsigned long>(remainingSecond));
+    if (changed) {
       char heading[48];
       std::snprintf(heading, sizeof(heading), "Select account %u/%u",
                     static_cast<unsigned>(index + 1),
@@ -406,6 +428,12 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
       lines_ = {names[index]};
       footer_ = footer;
       redraw();
+      lastShownSecond = remainingSecond;
+    } else if (remainingSecond != lastShownSecond) {
+      // Only the seconds changed: repaint the footer strip instead of blanking
+      // the whole card once per second.
+      footer_ = footer;
+      drawFooter(footer_.c_str());
       lastShownSecond = remainingSecond;
     }
 
