@@ -128,22 +128,6 @@ ctap::Status Authenticator::makeCredential(
     return ctap::Status::INVALID_PARAMETER;
   }
 
-  // Persist every credential as discoverable, even when the client did not
-  // request rk. Windows issues getAssertion without allowList on some sites;
-  // without a resident record such a request cannot be satisfied.
-  storage::CredentialRecord record;
-  record.credentialId = credentialId;
-  record.privateKey = privateKey;
-  record.rpId = request.rpId;
-  record.userName = request.userName;
-  record.userDisplayName = request.userDisplayName;
-  record.userId = request.userId;
-  record.signCount = 0;
-  record.discoverable = true;
-  if (!store_.save(record)) {
-    return ctap::Status::KEY_STORE_FULL;
-  }
-
   // authenticatorData: rpIdHash || flags || signCount || aaguid ||
   // credIdLen || credId || COSE_Key.
   util::Bytes authData;
@@ -194,6 +178,24 @@ ctap::Status Authenticator::makeCredential(
   }
 
   const util::ByteSpan encoded = writer.result();
+
+  // Persist every credential as discoverable, even when the client did not
+  // request rk. Windows issues getAssertion without allowList on some sites;
+  // without a resident record such a request cannot be satisfied. Save only
+  // after the whole response is built so a late failure leaves no ghost record.
+  storage::CredentialRecord record;
+  record.credentialId = credentialId;
+  record.privateKey = privateKey;
+  record.rpId = request.rpId;
+  record.userName = request.userName;
+  record.userDisplayName = request.userDisplayName;
+  record.userId = request.userId;
+  record.signCount = 0;
+  record.discoverable = true;
+  if (!store_.save(record)) {
+    return ctap::Status::KEY_STORE_FULL;
+  }
+
   response.assign(encoded.data, encoded.data + encoded.size);
   return ctap::Status::OK;
 }

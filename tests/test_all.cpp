@@ -1632,6 +1632,15 @@ class FailOnceCrypto : public crypto::FakeCrypto {
   bool failNextSign;
 };
 
+class FailingSignCrypto : public crypto::FakeCrypto {
+ public:
+  bool ecdsaSignP256(util::ByteSpan, util::ByteSpan,
+                     util::Bytes& sigDer) override {
+    sigDer.clear();
+    return false;
+  }
+};
+
 struct ParsedAssertion {
   util::Bytes credentialId;
   std::string credentialType;
@@ -2311,6 +2320,25 @@ void test_reset_restores_idle_screen_after_confirmation(void) {
   TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::OK),
                         static_cast<int>(authenticator.reset()));
   TEST_ASSERT_EQUAL_UINT(1, ui.idleCalls);
+}
+
+void test_makecredential_sign_failure_does_not_save(void) {
+  FailingSignCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_PARAMETER),
+      static_cast<int>(
+          authenticator.makeCredential(baseMakeCredentialRequest(), response)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  std::vector<storage::CredentialSummary> stored;
+  TEST_ASSERT_TRUE(store.listCredentials(stored));
+  TEST_ASSERT_EQUAL_size_t(0, stored.size());
 }
 
 void test_makecredential_store_full(void) {
@@ -4762,6 +4790,7 @@ int main(int, char **) {
   RUN_TEST(test_makecredential_rejection_restores_idle_screen);
   RUN_TEST(test_getassertion_account_picker_restores_idle_only_once);
   RUN_TEST(test_reset_restores_idle_screen_after_confirmation);
+  RUN_TEST(test_makecredential_sign_failure_does_not_save);
   RUN_TEST(test_makecredential_store_full);
   RUN_TEST(test_getassertion_by_allow_list);
   RUN_TEST(test_getassertion_rp_id_mismatch);
