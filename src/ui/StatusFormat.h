@@ -43,6 +43,42 @@ std::vector<std::string> wrapTextByWidth(const std::string& text, int maxWidth,
   return lines;
 }
 
+// Limit already-wrapped lines to what fits the card body. Separator lines are
+// dropped first; when truncation is unavoidable the last line is ellipsized.
+// `measure` reports pixel width, as in wrapTextByWidth().
+template <typename Measure>
+std::vector<std::string> fitCardLines(const std::vector<std::string>& lines,
+                                      int maxLines, int maxWidth,
+                                      Measure measure) {
+  if (maxLines <= 0) {
+    return {};
+  }
+  if (lines.size() <= static_cast<size_t>(maxLines)) {
+    return lines;
+  }
+
+  std::vector<std::string> dense;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (!lines[i].empty()) {
+      dense.push_back(lines[i]);
+    }
+  }
+  const std::vector<std::string>& source = dense.empty() ? lines : dense;
+  size_t count = source.size();
+  if (count > static_cast<size_t>(maxLines)) {
+    count = static_cast<size_t>(maxLines);
+  }
+  std::vector<std::string> result(source.begin(), source.begin() + count);
+
+  const std::string ellipsis = "...";
+  std::string last = result.back();
+  while (!last.empty() && measure(last + ellipsis) > maxWidth) {
+    last.pop_back();
+  }
+  result.back() = last + ellipsis;
+  return result;
+}
+
 // Formatting for the M5Stick status bar. This header stays free of
 // Arduino/M5Unified dependencies so the rules can be tested natively.
 

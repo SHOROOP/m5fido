@@ -3818,6 +3818,38 @@ void test_statusformat_wrap_text_by_width(void) {
   TEST_ASSERT_EQUAL_STRING("e.com", lines[2].c_str());
 }
 
+void test_statusformat_fit_card_lines_budget(void) {
+  const auto measure = [](const std::string& part) {
+    return static_cast<int>(part.size()) * 6;
+  };
+  std::vector<std::string> wrapped;
+  const auto addBlock = [&](const std::string& block) {
+    const std::vector<std::string> lines =
+        ui::wrapTextByWidth(block, 226, measure);
+    wrapped.insert(wrapped.end(), lines.begin(), lines.end());
+    wrapped.push_back("");
+  };
+  addBlock("Authenticate");
+  addBlock(std::string(253, 'a'));
+  addBlock("User: " + std::string(100, 'u'));
+  wrapped.pop_back();
+  const std::vector<std::string> fitted =
+      ui::fitCardLines(wrapped, 10, 226, measure);
+  TEST_ASSERT_EQUAL_size_t(10, fitted.size());
+  TEST_ASSERT_EQUAL_STRING("Authenticate", fitted[0].c_str());
+  TEST_ASSERT_EQUAL_STRING(std::string(37, 'a').c_str(), fitted[1].c_str());
+  for (size_t i = 0; i < fitted.size(); ++i) {
+    TEST_ASSERT_TRUE(measure(fitted[i]) <= 226);
+  }
+  TEST_ASSERT_TRUE(fitted.back().size() >= 3);
+  TEST_ASSERT_EQUAL_STRING(
+      "...", fitted.back().substr(fitted.back().size() - 3).c_str());
+
+  const std::vector<std::string> small = ui::fitCardLines({"a", "b", ""}, 10,
+                                                           226, measure);
+  TEST_ASSERT_EQUAL_size_t(3, small.size());
+}
+
 void test_statusformat_card_rect_both_orientations(void) {
   const ui::StatusCardRect landscape = ui::statusCardRect(240, 135);
   TEST_ASSERT_EQUAL_INT(3, landscape.x);
@@ -3916,5 +3948,6 @@ int main(int, char **) {
   RUN_TEST(test_fidoble_connected_is_const_bool_query);
   RUN_TEST(test_statusformat_card_rect_both_orientations);
   RUN_TEST(test_statusformat_wrap_text_by_width);
+  RUN_TEST(test_statusformat_fit_card_lines_budget);
   return UNITY_END();
 }

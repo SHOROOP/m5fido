@@ -42,6 +42,10 @@ void drawBleIcon(int x, int y, uint32_t color) {
   M5.Display.drawLine(x + 6, y + 7, x + 2, y + 9, color);
 }
 
+int measureTextWidth(const std::string& part) {
+  return M5.Display.textWidth(part.c_str());
+}
+
 void drawBatteryIcon(int x, int y, int level, uint32_t color) {
   M5.Display.drawRect(x, y, 14, 7, color);
   M5.Display.drawFastVLine(x + 15, y + 2, 3, color);
@@ -109,11 +113,8 @@ void M5Ui::drawWrapped(const std::string& text, int x) {
   if (maxWidth < 1) {
     maxWidth = 1;
   }
-  const auto measure = [](const std::string& part) {
-    return M5.Display.textWidth(part.c_str());
-  };
   const std::vector<std::string> lines =
-      ui::wrapTextByWidth(text, maxWidth, measure);
+      ui::wrapTextByWidth(text, maxWidth, measureTextWidth);
   for (size_t i = 0; i < lines.size(); ++i) {
     M5.Display.setCursor(x, M5.Display.getCursorY());
     M5.Display.print(lines[i].c_str());
@@ -132,7 +133,10 @@ void M5Ui::drawChrome() {
   M5.Display.setCursor(14, 4);
   M5.Display.print(ui::bleStateLabel(bleConnected_));
 
-  const uint32_t color = ui::batteryLevelIsLow(batteryLevel_) ? kRed : kGreen;
+  const uint32_t color =
+      batteryLevel_ < 0 || batteryLevel_ > 100
+          ? kDim
+          : (ui::batteryLevelIsLow(batteryLevel_) ? kRed : kGreen);
   const int batteryX = width - 42;
   drawBatteryIcon(batteryX, 4, batteryLevel_, color);
   M5.Display.setCursor(batteryX + 16, 4);
@@ -147,17 +151,48 @@ void M5Ui::drawCard(const char* badge, const std::vector<std::string>& lines,
   M5.Display.drawRect(rect.x, rect.y, rect.width, rect.height, kDim);
 
   const int textX = rect.x + 4;
-  M5.Display.setCursor(textX, rect.y + 3);
-  M5.Display.setTextColor(kWhite, kBlack);
-  drawWrapped(badge, textX);
-  M5.Display.println();
+  int maxWidth = M5.Display.width() - textX - 10;
+  if (maxWidth < 1) {
+    maxWidth = 1;
+  }
+  int lineHeight = M5.Display.fontHeight();
+  if (lineHeight < 1) {
+    lineHeight = 1;
+  }
+  int maxLines = (rect.height - 10) / lineHeight;
+  if (maxLines < 1) {
+    maxLines = 1;
+  }
+
+  std::vector<std::string> cardLines;
+  const auto addBlock = [&](const std::string& block) {
+    const std::vector<std::string> wrapped =
+        ui::wrapTextByWidth(block, maxWidth, measureTextWidth);
+    cardLines.insert(cardLines.end(), wrapped.begin(), wrapped.end());
+    cardLines.push_back("");
+  };
+  addBlock(badge);
   for (size_t i = 0; i < lines.size(); ++i) {
-    drawWrapped(lines[i], textX);
+    addBlock(lines[i]);
+  }
+  if (!cardLines.empty() && cardLines.back().empty()) {
+    cardLines.pop_back();
+  }
+
+  const std::vector<std::string> fitted =
+      ui::fitCardLines(cardLines, maxLines, maxWidth, measureTextWidth);
+  M5.Display.setTextColor(kWhite, kBlack);
+  M5.Display.setCursor(textX, rect.y + 3);
+  for (size_t i = 0; i < fitted.size(); ++i) {
+    M5.Display.setCursor(textX, M5.Display.getCursorY());
+    M5.Display.print(fitted[i].c_str());
     M5.Display.println();
   }
 
-  M5.Display.setCursor(4, height - 16);
-  M5.Display.print(footer);
+  if (footer[0] != '\0') {
+    M5.Display.setCursor(4, height - 16);
+    M5.Display.print(footer);
+  }
   M5.Display.setCursor(4, height - 8);
   M5.Display.print("C hold=Power off");
 }
@@ -225,7 +260,8 @@ void M5Ui::showStatus(const std::string& text) {
   screen_ = Screen::Status;
   badge_ = "Status";
   lines_ = {text};
-  footer_ = "C hold=Power off";
+  // drawCard() already prints the power-off hint as its second footer line.
+  footer_.clear();
   redraw();
 }
 

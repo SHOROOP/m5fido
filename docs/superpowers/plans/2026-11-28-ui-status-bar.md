@@ -48,7 +48,7 @@
   - `const char* ui::bleStateLabel(bool connected)` — `"connected"` либо `"advertising"`.
   Все три — `inline` в заголовке, без Arduino include.
 
-- [ ] **Step 1: Добавить падающие тесты**
+- [x] **Step 1: Добавить падающие тесты**
 
 Добавить `#include "../src/ui/StatusFormat.h"` и тесты в `tests/test_all.cpp`:
 
@@ -78,21 +78,21 @@ void test_statusformat_ble_state_labels(void) {
 
 Зарегистрировать их вызовами `RUN_TEST(...)` рядом с существующими UI-тестами в `main()`.
 
-- [ ] **Step 2: Прогнать тесты и увидеть RED**
+- [x] **Step 2: Прогнать тесты и увидеть RED**
 
 Run: `subst X: C:\mingw64`, затем `$env:PATH = 'X:\bin;' + $env:PATH; $env:GCC_EXEC_PREFIX = 'X:\lib\gcc\'; python -m platformio test -e native`
 Expected: компиляция падает с `fatal error: src/ui/StatusFormat.h: No such file or directory`.
 
-- [ ] **Step 3: Реализовать хелперы**
+- [x] **Step 3: Реализовать хелперы**
 
 Создать `src/ui/StatusFormat.h` с тремя `inline`-функциями точных сигнатур из Interfaces. `formatBatteryPercent` использует `std::to_string(level) + "%"` только для допустимого диапазона; `batteryLevelIsLow` — целочисленное сравнение без приведений плавающих точек; `bleStateLabel` возвращает строковый литерал.
 
-- [ ] **Step 4: Прогнать тесты и увидеть GREEN**
+- [x] **Step 4: Прогнать тесты и увидеть GREEN**
 
 Run: та же команда native-тестов.
 Expected: все тесты проходят, включая 3 новых (например `77 test cases: 77 succeeded`).
 
-- [ ] **Step 5: Коммит**
+- [x] **Step 5: Коммит**
 
 ```bash
 git add src/ui/StatusFormat.h tests/test_all.cpp docs/superpowers/specs/2026-11-28-ui-status-bar-design.md docs/mockups/ui-layout-v1.html
@@ -111,20 +111,20 @@ git commit -m "feat: add status bar formatting helpers with tests"
 - Consumes: `FidoBle::Impl::server` (`BLEServer*`, инициализируется `nullptr` в конструкторе и `BLEDevice::createServer()` в `begin()`).
 - Produces: `bool fido_ble::FidoBle::connected() const` — true только когда сервер создан и `server->getConnectedCount() > 0`.
 
-- [ ] **Step 1: Добавить объявление**
+- [x] **Step 1: Добавить объявление**
 
 В `src/ble/FidoBle.h` в public-секцию после `sendKeepalive(uint8_t status)` добавить комментарий «Только для статус-бара UI: нет хост-соединения до begin()» и `bool connected() const;`. Не менять остальной публичный API.
 
-- [ ] **Step 2: Реализовать**
+- [x] **Step 2: Реализовать**
 
 В `src/ble/FidoBle.cpp` определить `bool FidoBle::connected() const` как проверку `impl_->server != nullptr && impl_->server->getConnectedCount() > 0`. Не трогать BLE-колбэки и не добавлять логирование.
 
-- [ ] **Step 3: Проверить сборку**
+- [x] **Step 3: Проверить сборку**
 
 Run (без переменных окружения native): `python -m platformio run -e m5stack-stickc-plus2`
 Expected: `SUCCESS`. Затем `python -m platformio run -e selftest` — `SUCCESS`.
 
-- [ ] **Step 4: Коммит**
+- [x] **Step 4: Коммит**
 
 ```bash
 git add src/ble/FidoBle.h src/ble/FidoBle.cpp
@@ -152,11 +152,11 @@ git commit -m "feat: expose BLE connection state to status UI"
   - `void refreshChrome();` — прочитать значения в временные переменные, и только если они отличаются от кэша, обновить кэш и вызвать `drawScreen()`.
   - Поля: `Screen screen_`, `std::string badge_`, `std::vector<std::string> lines_`, `std::string footer_`, `int batteryLevel_`, `bool bleConnected_`. Удалить неиспользуемый `status_`.
 
-- [ ] **Step 1: Подготовить состояние экрана в заголовке**
+- [x] **Step 1: Подготовить состояние экрана в заголовке**
 
 В `src/ui/M5Ui.h` добавить `enum class Screen`, перечисленные private-методы и поля, удалить `status_`. Сигнатуры публичных методов `Ui` и button map в комментарии не менять. В `drawWrapped()` оставить сигнатуру, но в реализации ограничить ширину `M5.Display.width() - 14`, чтобы текст не выходил за рамку карточки.
 
-- [ ] **Step 2: Реализовать общую отрисовку**
+- [x] **Step 2: Реализовать общую отрисовку**
 
 В `src/ui/M5Ui.cpp`:
 - заменить текущие `drawPrompt()`, `drawStatus()`, `drawIdle()` на `drawChrome()`, `drawCard()`, `drawScreen()`, `syncChrome()`, `redraw()`, `refreshChrome()` с сигнатурами из Interfaces;
@@ -164,7 +164,7 @@ git commit -m "feat: expose BLE connection state to status UI"
 - `drawCard()` использует `M5.Display.drawRect()` с отступами 3 px, тело печатает через `drawWrapped()`, подписи `A=Confirm  B=Reject` / `C hold=Power off` выводятся у нижнего края и не перекрываются рамкой;
 - `M5Ui::begin()` после проверки размеров выставляет `Screen::Idle`, `badge_ = "Bluetooth ready"`, `lines_ = {"Waiting for a client..."}`, `footer_ = "C hold=Power off"`, вызывает `redraw()`, затем `ready_ = true`.
 
-- [ ] **Step 3: Перевести все экраны на общую отрисовку**
+- [x] **Step 3: Перевести все экраны на общую отрисовку**
 
 В `src/ui/M5Ui.cpp`:
 - `showIdle()` (если `ready_`) выставляет те же поля, что `begin()`, и вызывает `redraw()`;
@@ -172,15 +172,15 @@ git commit -m "feat: expose BLE connection state to status UI"
 - `confirm()` выставляет `Screen::Prompt`, `badge_ = title` («Register» или «Authenticate»), `lines_ = {rpId, "User: " + user}`, `footer_ = "A=Confirm  B=Reject"`, вызывает `redraw()` до первого `sendUpNeeded()`;
 - `selectAccount()` выставляет `Screen::Prompt`, `badge_ = "Select account i/n"`, `lines_ = {names[index]}`, `footer_` с ранее использовавшимся форматом `A=OK B=Next C=Prev Ns` и вызывает `redraw()` при каждом изменении секунды или индекса вместо текущего `drawPrompt()`.
 
-- [ ] **Step 4: Обновлять бар внутри блокирующих циклов**
+- [x] **Step 4: Обновлять бар внутри блокирующих циклов**
 
 В `confirm()` и `selectAccount()` вызывать `refreshChrome()` внутри уже существующей ветки `now - lastKeepalive >= kKeepaliveIntervalMs` (100 мс), рядом с `sendUpNeeded()`. Отдельного таймера не заводить: `refreshChrome()` перерисовывает экран только при изменении видимых значений, поэтому опрос каждые 100 мс не вызывает мерцания. Не трогать порядок проверки кнопок, `powerOffRequested()` и `UI_TIMEOUT_MS`.
 
-- [ ] **Step 5: Документация**
+- [x] **Step 5: Документация**
 
 Добавить в `README.md` в список «Возможности» строку: верхний бар показывает состояние BLE и заряд батареи и остаётся видимым на всех экранах, включая запросы.
 
-- [ ] **Step 6: Верификация и коммит**
+- [x] **Step 6: Верификация и коммит**
 
 Run (в чистой сессии PowerShell, без GCC_EXEC_PREFIX): `python -m platformio run -e m5stack-stickc-plus2`, затем `python -m platformio run -e selftest`.
 Expected: обе сборки `SUCCESS`.
@@ -207,12 +207,12 @@ python "C:\.platformio\packages\tool-esptoolpy\esptool.py" --port COM5 --baud 92
 
 - Produces: подтверждение, что все состояния экрана соответствуют макету Б и бар не исчезает.
 
-- [ ] **Step 1: Прошить**
+- [x] **Step 1: Прошить**
 
 Run: команда выше.
 Expected: `Hash of data verified` и `Hard resetting via RTS pin`.
 
-- [ ] **Step 2: Проверить состояния**
+- [x] **Step 2: Проверить состояния**
 
 Попросить пользователя посмотреть на устройстве:
 1. idle до подключения: `advertising`, батарея с `%` или `--`;
@@ -221,15 +221,15 @@ Expected: `Hash of data verified` и `Hard resetting via RTS pin`.
 4. после подключения хостом подпись меняется на `connected`, включая открытый диалог подтверждения;
 5. после подтверждения/отказа экран возвращается в idle с баром.
 
-- [ ] **Step 3: Зафиксировать результат**
+- [x] **Step 3: Зафиксировать результат**
 
 Если найдено расхождение с макетом, записать конкретный экран и симптом, вернуться к Task 3 новой итерацией с тестом/проверкой. Если всё корректно — задача завершена, коммит не требуется.
 
 ## Self-Review Checklist (для исполнителя)
 
-- [ ] Все экраны из дизайна перечислены в Task 3 и проверены в Task 4.
-- [ ] Порог 30%, `-1`, `101`, подписи BLE проверены в Task 1.
-- [ ] `connected()` не обращается к нулевому серверу (Task 2).
-- [ ] Бар обновляется в обоих блокирующих циклах; KEEPALIVE и кнопочная логика не изменены.
-- [ ] Ни один новый лог не содержит текст статуса, PIN или ключи.
-- [ ] Коммиты локальные, без push.
+- [x] Все экраны из дизайна перечислены в Task 3 и проверены в Task 4.
+- [x] Порог 30%, `-1`, `101`, подписи BLE проверены в Task 1.
+- [x] `connected()` не обращается к нулевому серверу (Task 2).
+- [x] Бар обновляется в обоих блокирующих циклах; KEEPALIVE и кнопочная логика не изменены.
+- [x] Ни один новый лог не содержит текст статуса, PIN или ключи.
+- [x] Коммиты локальные, без push.
