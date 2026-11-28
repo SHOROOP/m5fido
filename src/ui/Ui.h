@@ -39,9 +39,9 @@ class Ui {
                                          const std::string& user) = 0;
   virtual int selectAccount(const std::vector<std::string>& names) = 0;
   virtual void showStatus(const std::string& text) = 0;
-  // Return to the neutral "Bluetooth ready" screen once a CTAP operation has
-  // left its interactive phase. Default no-op keeps non-displaying Ui
-  // implementations valid.
+  // Return to the neutral idle screen with the waiting hint once a CTAP
+  // operation has left its interactive phase. Default no-op keeps
+  // non-displaying Ui implementations valid.
   virtual void showIdle() {}
 };
 
