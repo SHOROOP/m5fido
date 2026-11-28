@@ -81,6 +81,29 @@ class SettingsMenu {
   void activate();
   void tick(uint32_t nowMs);
   MenuView view() const;
+
+ private:
+  enum class State { Closed, Root, Orientation, Accounts, ConfirmOne, ConfirmAll };
+
+  size_t itemCount() const;
+  void enterRoot(size_t selected);
+  void refreshAccounts();
+  void setNotice(const char* text);
+  void clearNotice() { notice_.clear(); }
+  Orientation selectedOrientation() const;
+  std::string accountLabel(size_t index) const;
+
+  SettingsStore* settings_ = nullptr;
+  AccountManager* accounts_ = nullptr;
+  State state_ = State::Closed;
+  size_t cursor_ = 0;
+  std::vector<AccountEntry> entries_;
+  uint32_t confirmSlot_ = 0;
+  std::string confirmLabel_;
+  Orientation orientation_ = kDefaultOrientation;
+  uint32_t lastTick_ = 0;
+  uint32_t noticeUntil_ = 0;
+  std::string notice_;
 };
 
 }  // namespace settings

@@ -21,6 +21,8 @@
 #include "../src/ctap/MakeCredential.cpp"
 #include "../src/fido2/Authenticator.cpp"
 #include "../src/fido2/Authenticator.h"
+#include "../src/settings/CredentialAccountManager.cpp"
+#include "../src/settings/CredentialAccountManager.h"
 #include "../src/settings/Settings.cpp"
 #include "../src/settings/Settings.h"
 #include "../src/ui/M5Ui.h"
@@ -117,6 +119,30 @@ class CountingAuthenticator : public fido2::Authenticator {
   int makeCredentialCalls;
   int clientPinCalls;
   std::vector<int64_t> algorithms;
+};
+
+class RecordingAccountManager final : public settings::AccountManager {
+ public:
+  std::vector<settings::AccountEntry> entries;
+  int listCalls = 0;
+  int eraseCalls = 0;
+  int eraseAllCalls = 0;
+  uint32_t erasedSlot = 0;
+
+  bool list(std::vector<settings::AccountEntry>& out) override {
+    ++listCalls;
+    out = entries;
+    return true;
+  }
+  bool erase(uint32_t slot) override {
+    ++eraseCalls;
+    erasedSlot = slot;
+    return true;
+  }
+  bool eraseAll() override {
+    ++eraseAllCalls;
+    return true;
+  }
 };
 
 }  // namespace
@@ -4014,6 +4040,148 @@ void test_settings_store_roundtrip_and_invalid_values(void) {
   TEST_ASSERT_TRUE(store.load() == settings::Orientation::LandscapeA);
 }
 
+void test_settings_menu_root_navigation(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  RecordingAccountManager accounts;
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+  TEST_ASSERT_FALSE(menu.active());
+
+  menu.open();
+  TEST_ASSERT_TRUE(menu.active());
+  TEST_ASSERT_EQUAL_STRING("Settings", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_size_t(0, menu.view().selected);
+  menu.next();
+  TEST_ASSERT_EQUAL_size_t(1, menu.view().selected);
+  menu.previous();
+  TEST_ASSERT_EQUAL_size_t(0, menu.view().selected);
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Orientation", menu.view().title.c_str());
+  menu.previous();
+  TEST_ASSERT_EQUAL_STRING("Settings", menu.view().title.c_str());
+  menu.previous();
+  TEST_ASSERT_FALSE(menu.active());
+}
+
+void test_settings_menu_orientation_saves_and_applies(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  RecordingAccountManager accounts;
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+  menu.open();
+  menu.activate();
+  menu.next();
+  menu.next();
+  TEST_ASSERT_EQUAL_size_t(2, menu.view().selected);
+  menu.activate();
+  TEST_ASSERT_TRUE(settings.load() == settings::Orientation::LandscapeB);
+  TEST_ASSERT_EQUAL_STRING("Settings", menu.view().title.c_str());
+  TEST_ASSERT_TRUE(menu.view().orientation == settings::Orientation::LandscapeB);
+  TEST_ASSERT_EQUAL_STRING("Saved", menu.view().notice.c_str());
+}
+
+void test_settings_menu_accounts_window_and_delete_one(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  RecordingAccountManager accounts;
+  for (uint32_t i = 0; i < 6; ++i) {
+    settings::AccountEntry entry;
+    entry.slot = i;
+    entry.rpId = "site" + std::to_string(i) + ".example";
+    entry.userName = "user" + std::to_string(i);
+    accounts.entries.push_back(entry);
+  }
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+  menu.tick(0);
+  menu.open();
+  menu.next();
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Accounts", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_INT(1, accounts.listCalls);
+
+  for (int i = 0; i < 6; ++i) {
+    menu.next();
+  }
+  TEST_ASSERT_EQUAL_size_t(3, menu.view().windowStart);
+  TEST_ASSERT_EQUAL_size_t(3, menu.view().selected);
+  TEST_ASSERT_EQUAL_size_t(4, menu.view().items.size());
+  TEST_ASSERT_TRUE(menu.view().moreAbove);
+  TEST_ASSERT_FALSE(menu.view().moreBelow);
+
+  for (int i = 0; i < 6; ++i) {
+    menu.previous();
+  }
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Delete account?", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_INT(0, accounts.eraseCalls);
+  menu.next();  // B cancels the destructive confirmation.
+  TEST_ASSERT_EQUAL_STRING("Accounts", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_INT(0, accounts.eraseCalls);
+
+  menu.activate();
+  menu.activate();
+  TEST_ASSERT_EQUAL_INT(1, accounts.eraseCalls);
+  TEST_ASSERT_EQUAL_UINT32(0, accounts.erasedSlot);
+  TEST_ASSERT_EQUAL_STRING("Accounts", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_STRING("Deleted", menu.view().notice.c_str());
+  menu.tick(1500);
+  TEST_ASSERT_EQUAL_STRING("", menu.view().notice.c_str());
+}
+
+void test_settings_menu_delete_all_requires_confirmation(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  RecordingAccountManager accounts;
+  settings::AccountEntry entry;
+  entry.slot = 4;
+  entry.rpId = "a.example";
+  entry.userName = "alice";
+  accounts.entries.push_back(entry);
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+  menu.open();
+  menu.next();
+  menu.activate();
+  menu.next();  // "Delete all" follows the single account.
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Delete all accounts?", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_INT(0, accounts.eraseAllCalls);
+  menu.activate();
+  TEST_ASSERT_EQUAL_INT(1, accounts.eraseAllCalls);
+  TEST_ASSERT_EQUAL_STRING("Deleted", menu.view().notice.c_str());
+}
+
+void test_credential_account_manager_maps_store_records(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes key = patternedBytes(32, 24, 1);
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      key, store.makeCredentialId(spanOf(key)), "a.example", "alice")));
+  settings::CredentialAccountManager manager(store);
+
+  std::vector<settings::AccountEntry> entries;
+  TEST_ASSERT_TRUE(manager.list(entries));
+  TEST_ASSERT_EQUAL_size_t(1, entries.size());
+  TEST_ASSERT_EQUAL_UINT32(0, entries[0].slot);
+  TEST_ASSERT_EQUAL_STRING("a.example", entries[0].rpId.c_str());
+  TEST_ASSERT_EQUAL_STRING("alice", entries[0].userName.c_str());
+  TEST_ASSERT_TRUE(manager.erase(0));
+  TEST_ASSERT_TRUE(manager.eraseAll());
+
+  std::vector<storage::CredentialSummary> remaining;
+  TEST_ASSERT_TRUE(store.listCredentials(remaining));
+  TEST_ASSERT_EQUAL_size_t(0, remaining.size());
+}
+
 void test_idle_body_has_no_ble_status_duplicate(void) {
   const std::vector<std::string> lines = ui::idleBodyLines();
   TEST_ASSERT_EQUAL_size_t(1, lines.size());
@@ -4137,6 +4305,11 @@ int main(int, char **) {
   RUN_TEST(test_idle_body_has_no_ble_status_duplicate);
   RUN_TEST(test_settings_orientation_rotation_mapping);
   RUN_TEST(test_settings_store_roundtrip_and_invalid_values);
+  RUN_TEST(test_settings_menu_root_navigation);
+  RUN_TEST(test_settings_menu_orientation_saves_and_applies);
+  RUN_TEST(test_settings_menu_accounts_window_and_delete_one);
+  RUN_TEST(test_settings_menu_delete_all_requires_confirmation);
+  RUN_TEST(test_credential_account_manager_maps_store_records);
   RUN_TEST(test_statusformat_status_bar_update_stays_above_prompt_card);
   RUN_TEST(test_statusformat_footer_update_starts_at_card_bottom);
   RUN_TEST(test_statusformat_wrap_text_by_width);
