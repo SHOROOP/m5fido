@@ -91,7 +91,15 @@ ctap::Status Authenticator::checkPinUvAuth(const util::Bytes& param,
 }
 
 ctap::Status Authenticator::selection(util::Bytes& response) {
-  ui_.showStatus("Select device");
+  ui::IdleGuard restoreIdle(ui_);
+  const ui::UiResult confirmation =
+      ui_.confirmRegistration("Select device", "confirm with A");
+  if (confirmation == ui::UiResult::Timeout) {
+    return ctap::Status::USER_ACTION_TIMEOUT;
+  }
+  if (confirmation != ui::UiResult::Approved) {
+    return ctap::Status::OPERATION_DENIED;
+  }
   response.clear();
   return ctap::Status::OK;
 }

@@ -1359,8 +1359,15 @@ void test_dispatch_selection(void) {
   ui::FakeUi ui;
   fido2::Authenticator authenticator(crypto, store, ui);
 
-  // authenticatorSelection (0x0B) has no response parameters; the stale
-  // content must be cleared and only a status message must reach the UI.
+  const auto assertPrompted = [&](int expectedCalls) {
+    TEST_ASSERT_EQUAL_INT(expectedCalls, ui.calls);
+    TEST_ASSERT_TRUE(ui.lastPrompt == ui::FakeUi::Prompt::Registration);
+    TEST_ASSERT_EQUAL_STRING("Select device", ui.lastRpId.c_str());
+    TEST_ASSERT_TRUE(ui.statuses.empty());
+  };
+
+  // authenticatorSelection (0x0B) has no response parameters; it must clear
+  // stale response bytes and ask for a physical confirmation.
   const util::Bytes request = requestWithCommand(0x0B, util::Bytes{0xA0});
   util::Bytes response = {0xDE, 0xAD};
   TEST_ASSERT_EQUAL_INT(
@@ -1368,25 +1375,35 @@ void test_dispatch_selection(void) {
       static_cast<int>(
           ctap::dispatch(spanOf(request), response, authenticator)));
   TEST_ASSERT_EQUAL_size_t(0, response.size());
-  TEST_ASSERT_EQUAL_INT(0, ui.calls);
-  TEST_ASSERT_EQUAL_size_t(1, ui.statuses.size());
-  if (!ui.statuses.empty()) {
-    TEST_ASSERT_EQUAL_STRING("Select device", ui.statuses[0].c_str());
-  }
+  assertPrompted(1);
 
   // Windows BLE prefixes CTAP commands; 0x0B || A0 must dispatch as selection.
   const util::Bytes prefixed = {0x0B, 0xA0};
   response = {0xDE, 0xAD};
-  ui.statuses.clear();
   TEST_ASSERT_EQUAL_INT(
       static_cast<int>(ctap::Status::OK),
       static_cast<int>(
           ctap::dispatch(spanOf(prefixed), response, authenticator)));
   TEST_ASSERT_EQUAL_size_t(0, response.size());
-  TEST_ASSERT_EQUAL_size_t(1, ui.statuses.size());
-  if (!ui.statuses.empty()) {
-    TEST_ASSERT_EQUAL_STRING("Select device", ui.statuses[0].c_str());
-  }
+  assertPrompted(2);
+
+  ui.pushResult(ui::UiResult::Rejected);
+  response = {0xDE, 0xAD};
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OPERATION_DENIED),
+      static_cast<int>(
+          ctap::dispatch(spanOf(prefixed), response, authenticator)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  assertPrompted(3);
+
+  ui.pushResult(ui::UiResult::Timeout);
+  response = {0xDE, 0xAD};
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::USER_ACTION_TIMEOUT),
+      static_cast<int>(
+          ctap::dispatch(spanOf(prefixed), response, authenticator)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  assertPrompted(4);
 }
 
 void test_dispatch_unknown_command(void) {
