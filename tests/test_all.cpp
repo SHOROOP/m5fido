@@ -21,6 +21,8 @@
 #include "../src/ctap/MakeCredential.cpp"
 #include "../src/fido2/Authenticator.cpp"
 #include "../src/fido2/Authenticator.h"
+#include "../src/settings/Settings.cpp"
+#include "../src/settings/Settings.h"
 #include "../src/ui/M5Ui.h"
 #include "../src/ui/StatusFormat.h"
 #include "../src/util/CancelFlag.h"
@@ -3907,6 +3909,31 @@ void test_statusformat_card_rect_both_orientations(void) {
   TEST_ASSERT_TRUE(portrait.y + portrait.height <= 240 - 22);
 }
 
+void test_settings_orientation_rotation_mapping(void) {
+  TEST_ASSERT_EQUAL_UINT8(
+      0, settings::rotationFor(settings::Orientation::Portrait));
+  TEST_ASSERT_EQUAL_UINT8(
+      1, settings::rotationFor(settings::Orientation::LandscapeA));
+  TEST_ASSERT_EQUAL_UINT8(
+      3, settings::rotationFor(settings::Orientation::LandscapeB));
+}
+
+void test_settings_store_roundtrip_and_invalid_values(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore store(backend);
+  TEST_ASSERT_TRUE(store.load() == settings::kDefaultOrientation);
+  TEST_ASSERT_FALSE(store.enabled());
+
+  store.enable(true);
+  TEST_ASSERT_TRUE(store.load() == settings::Orientation::LandscapeA);
+  TEST_ASSERT_TRUE(store.save(settings::Orientation::LandscapeB));
+  TEST_ASSERT_TRUE(store.load() == settings::Orientation::LandscapeB);
+
+  const util::Bytes corrupt{0x09};
+  TEST_ASSERT_TRUE(backend.write("uirot", spanOf(corrupt)));
+  TEST_ASSERT_TRUE(store.load() == settings::Orientation::LandscapeA);
+}
+
 void test_idle_body_has_no_ble_status_duplicate(void) {
   const std::vector<std::string> lines = ui::idleBodyLines();
   TEST_ASSERT_EQUAL_size_t(1, lines.size());
@@ -4025,6 +4052,8 @@ int main(int, char **) {
   RUN_TEST(test_fidoble_connected_is_const_bool_query);
   RUN_TEST(test_statusformat_card_rect_both_orientations);
   RUN_TEST(test_idle_body_has_no_ble_status_duplicate);
+  RUN_TEST(test_settings_orientation_rotation_mapping);
+  RUN_TEST(test_settings_store_roundtrip_and_invalid_values);
   RUN_TEST(test_statusformat_status_bar_update_stays_above_prompt_card);
   RUN_TEST(test_statusformat_footer_update_starts_at_card_bottom);
   RUN_TEST(test_statusformat_wrap_text_by_width);
