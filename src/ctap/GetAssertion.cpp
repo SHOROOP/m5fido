@@ -118,6 +118,7 @@ ctap::Status Authenticator::getAssertion(
         candidate.persisted = true;
       } else if (!store_.loadLegacySignCount(assertionSpanOf(id),
                                              candidate.signCount)) {
+        clearPendingAssertions();
         return ctap::Status::NOT_ALLOWED;
       }
       pendingAssertions_.push_back(candidate);

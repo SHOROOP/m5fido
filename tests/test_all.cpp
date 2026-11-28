@@ -2837,6 +2837,54 @@ void test_getassertion_legacy_counter_write_failure_denies(void) {
   TEST_ASSERT_TRUE(response.empty());
 }
 
+class CorruptSecondLegacyCounterBackend : public storage::MemoryStorageBackend {
+ public:
+  bool read(const char* key, util::Bytes& value) const override {
+    if (key != nullptr && key[0] == 'n' && ++counterReads == 2) {
+      value.assign(3, 0);  // Valid presence, invalid u32 payload.
+      return true;
+    }
+    return storage::MemoryStorageBackend::read(key, value);
+  }
+
+ private:
+  mutable int counterReads = 0;
+};
+
+void test_getassertion_failed_legacy_counter_load_drops_pending(void) {
+  crypto::FakeCrypto crypto;
+  CorruptSecondLegacyCounterBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes firstKey = patternedBytes(32, 9, 4);
+  const util::Bytes secondKey = patternedBytes(32, 7, 5);
+  const util::Bytes firstId =
+      store.makeCredentialId(spanOf(firstKey), spanOf(rpHash));
+  const util::Bytes secondId =
+      store.makeCredentialId(spanOf(secondKey), spanOf(rpHash));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(firstId);
+  request.allowList.push_back(secondId);
+  util::Bytes response = {0xDE, 0xAD};
+
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::NOT_ALLOWED),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_TRUE(response.empty());
+  TEST_ASSERT_EQUAL_INT(0, ui.calls);
+
+  util::Bytes next;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::NOT_ALLOWED),
+      static_cast<int>(authenticator.getNextAssertion(next)));
+  TEST_ASSERT_TRUE(next.empty());
+  TEST_ASSERT_EQUAL_INT(0, ui.calls);
+}
+
 void test_getassertion_failure_preserves_counter_and_pending(void) {
   FailOnceCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -4928,6 +4976,7 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_no_credentials);
   RUN_TEST(test_getassertion_sign_count_increments);
   RUN_TEST(test_getassertion_legacy_counter_write_failure_denies);
+  RUN_TEST(test_getassertion_failed_legacy_counter_load_drops_pending);
   RUN_TEST(test_getassertion_failure_preserves_counter_and_pending);
   RUN_TEST(test_getassertion_user_selected_reflects_selection);
   RUN_TEST(test_store_init_refuses_missing_secret_with_existing_data);
