@@ -125,7 +125,6 @@ ctap::Status Authenticator::reset() {
   pinUvVerified_ = false;
   util::secureClear(keyAgreementPriv_);
   keyAgreementPub_.clear();
-  nonResidentCounters_.clear();
   clearPendingAssertions();
   canceled_ = false;
   return ctap::Status::OK;

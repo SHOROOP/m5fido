@@ -74,6 +74,11 @@ class CredentialStore {
 
   bool updateSignCount(util::ByteSpan id, uint32_t signCount);
 
+  // Counters for self-contained IDs that have no stored record. Missing key
+  // reads as zero; a failed write must fail the assertion.
+  bool loadLegacySignCount(util::ByteSpan id, uint32_t& signCount);
+  bool updateLegacySignCount(util::ByteSpan id, uint32_t signCount);
+
   bool setPin(util::ByteSpan pin);
   // Returns true only for the correct PIN. A wrong PIN consumes one retry and
   // blocks PIN use after 8 failures.
@@ -95,6 +100,7 @@ class CredentialStore {
   bool persistPinState();
   bool count(uint32_t& value) const;
   bool writeCount(uint32_t value);
+  std::string legacyCounterKey(util::ByteSpan id) const;
   bool readRecord(uint32_t index, CredentialRecord& record);
   bool writeRecord(uint32_t index, const CredentialRecord& record);
   void registerPinFailure();

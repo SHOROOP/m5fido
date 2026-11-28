@@ -2790,16 +2790,51 @@ void test_getassertion_sign_count_increments(void) {
       2, parseAssertionAuthData(parsedSecond.authData).signCount);
   assertAssertionSignature(crypto, key, request, parsedSecond);
   TEST_ASSERT_FALSE(parsedFirst.signature == parsedSecond.signature);
-  assertNoCredentials(store);  // The counter is volatile, not in NVS.
 
-  // cancel() resets pending state only: this non-resident counter survives.
-  authenticator.cancel();
+  uint32_t storedCount = 0;
+  TEST_ASSERT_TRUE(store.loadLegacySignCount(spanOf(id), storedCount));
+  TEST_ASSERT_EQUAL_UINT32(2, storedCount);
+
+  // A new Authenticator sees the same NVS: a device restart must not reuse 1.
+  fido2::Authenticator rebooted(crypto, store, ui);
+  rebooted.cancel();
   util::Bytes third;
   TEST_ASSERT_EQUAL_INT(
       static_cast<int>(ctap::Status::OK),
-      static_cast<int>(authenticator.getAssertion(request, third)));
+      static_cast<int>(rebooted.getAssertion(request, third)));
   TEST_ASSERT_EQUAL_UINT32(
       3, parseAssertionAuthData(parseAssertion(third).authData).signCount);
+}
+
+class LegacyCounterWriteFailureBackend : public storage::MemoryStorageBackend {
+ public:
+  bool write(const char* key, util::ByteSpan value) override {
+    if (key != nullptr && key[0] == 'n') {
+      return false;
+    }
+    return storage::MemoryStorageBackend::write(key, value);
+  }
+};
+
+void test_getassertion_legacy_counter_write_failure_denies(void) {
+  crypto::FakeCrypto crypto;
+  LegacyCounterWriteFailureBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes key = patternedBytes(32, 9, 4);
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(id);
+  util::Bytes response = {0xDE, 0xAD};
+
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::NOT_ALLOWED),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_TRUE(response.empty());
 }
 
 void test_getassertion_failure_preserves_counter_and_pending(void) {
@@ -4892,6 +4927,7 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_multiple_accounts);
   RUN_TEST(test_getassertion_no_credentials);
   RUN_TEST(test_getassertion_sign_count_increments);
+  RUN_TEST(test_getassertion_legacy_counter_write_failure_denies);
   RUN_TEST(test_getassertion_failure_preserves_counter_and_pending);
   RUN_TEST(test_getassertion_user_selected_reflects_selection);
   RUN_TEST(test_store_init_refuses_missing_secret_with_existing_data);

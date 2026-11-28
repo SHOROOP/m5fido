@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <map>
 #include <string>
 #include <vector>
 
@@ -33,11 +32,6 @@ util::ByteSpan assertionSpanOf(const std::string& text) {
 util::ByteSpan assertionAscii(const char* text) {
   return util::ByteSpan(reinterpret_cast<const uint8_t*>(text),
                         std::strlen(text));
-}
-
-// Credential IDs are binary; std::string is used only as a map key here.
-std::string counterKey(const util::Bytes& credentialId) {
-  return std::string(credentialId.begin(), credentialId.end());
 }
 
 }  // namespace
@@ -122,12 +116,9 @@ ctap::Status Authenticator::getAssertion(
         candidate.signCount = record.signCount;
         candidate.discoverable = record.discoverable;
         candidate.persisted = true;
-      } else {
-        const std::map<std::string, uint32_t>::const_iterator it =
-            nonResidentCounters_.find(counterKey(id));
-        if (it != nonResidentCounters_.end()) {
-          candidate.signCount = it->second;
-        }
+      } else if (!store_.loadLegacySignCount(assertionSpanOf(id),
+                                             candidate.signCount)) {
+        return ctap::Status::NOT_ALLOWED;
       }
       pendingAssertions_.push_back(candidate);
     }
@@ -356,9 +347,10 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
                                   nextCount)) {
         break;
       }
-    } else {
-      // Volatile counter for a self-contained (non-resident) credential ID.
-      nonResidentCounters_[counterKey(candidate.credentialId)] = nextCount;
+    } else if (!store_.updateLegacySignCount(
+                   assertionSpanOf(candidate.credentialId), nextCount)) {
+      status = ctap::Status::NOT_ALLOWED;
+      break;
     }
     status = ctap::Status::OK;
   } while (false);

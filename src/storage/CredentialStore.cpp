@@ -517,6 +517,41 @@ bool CredentialStore::updateSignCount(util::ByteSpan id, uint32_t signCount) {
   return false;
 }
 
+std::string CredentialStore::legacyCounterKey(util::ByteSpan id) const {
+  const util::Bytes digest = crypto_.sha256(id);
+  static const char kHex[] = "0123456789abcdef";
+  std::string key = "n";
+  for (size_t i = 0; i < 6 && i < digest.size(); ++i) {
+    key.push_back(kHex[digest[i] >> 4]);
+    key.push_back(kHex[digest[i] & 0x0F]);
+  }
+  return key;
+}
+
+bool CredentialStore::loadLegacySignCount(util::ByteSpan id,
+                                          uint32_t& signCount) {
+  if (!ensureSecret() || id.data == nullptr || id.size == 0) {
+    return false;
+  }
+  util::Bytes raw;
+  const std::string key = legacyCounterKey(id);
+  if (!backend_.read(key.c_str(), raw)) {
+    signCount = 0;
+    return true;
+  }
+  return bytesToU32(spanOf(raw), signCount);
+}
+
+bool CredentialStore::updateLegacySignCount(util::ByteSpan id,
+                                            uint32_t signCount) {
+  if (!ensureSecret() || id.data == nullptr || id.size == 0) {
+    return false;
+  }
+  const util::Bytes raw = u32ToBytes(signCount);
+  const std::string key = legacyCounterKey(id);
+  return backend_.write(key.c_str(), spanOf(raw));
+}
+
 bool CredentialStore::persistPinState() {
   const util::Bytes state = {pinRetries_,
                              static_cast<uint8_t>(pinBlocked_ ? 1 : 0)};

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <map>
 #include <string>
 #include <vector>
 
@@ -114,12 +113,6 @@ class Authenticator {
   util::Bytes keyAgreementPriv_;
   util::Bytes keyAgreementPub_;
   bool canceled_;
-
-  // Non-discoverable credentials have no NVS record, so their counters are
-  // volatile: keyed by credential ID, incremented per issued assertion. They
-  // survive cancel() and are cleared only by Task 9's successful factory
-  // reset (or a device restart) — never by the reset() stub.
-  std::map<std::string, uint32_t> nonResidentCounters_;
 };
 
 }  // namespace fido2
