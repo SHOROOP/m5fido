@@ -21,6 +21,7 @@ namespace {
 constexpr uint32_t kKeepaliveIntervalMs = 100;
 constexpr uint32_t kPollDelayMs = 10;
 constexpr uint32_t kPowerOffHoldMs = 1000;
+constexpr uint32_t kSettingsHoldMs = 1000;
 
 constexpr uint32_t kBlack = 0x000000u;
 constexpr uint32_t kWhite = 0xFFFFFFu;
@@ -29,8 +30,10 @@ constexpr uint32_t kBlue = 0x66CCFFu;
 constexpr uint32_t kGreen = 0x00FF00u;
 constexpr uint32_t kRed = 0xFF5555u;
 
+// On M5StickC Plus 2 M5Unified never feeds BtnC: the third (side) button is
+// BtnPWR (GPIO 35 / PMIC key). All "C" gestures in the UI contract use it.
 bool powerOffRequested() {
-  return M5.BtnC.wasHold() || M5.BtnC.wasReleaseFor(kPowerOffHoldMs);
+  return M5.BtnPWR.wasHold() || M5.BtnPWR.wasReleaseFor(kPowerOffHoldMs);
 }
 
 // The BLE callback records CTAP CANCEL and disconnects immediately. Consuming
@@ -73,18 +76,23 @@ namespace ui {
 
 M5Ui::M5Ui() : ready_(false) {}
 
-void M5Ui::begin() {
+void M5Ui::begin(settings::SettingsStore& settings,
+                 settings::CredentialAccountManager& accounts) {
   ready_ = false;
+  settings_ = &settings;
+  accounts_ = &accounts;
+  menu_.attach(settings, accounts);
+  appliedOrientation_ = settings_->load();
+
   // M5Unified only registers the primary display when its init succeeds.
   if (M5.getDisplayCount() == 0) {
     Serial.println("FIDO: no M5 display detected");
     return;
   }
 
-  // The approved layout is landscape (240x135). M5Unified boots this panel in
-  // portrait, so rotate once here; geometry still comes from the live axes so
-  // a different rotation value cannot leave stale hard-coded coordinates.
-  M5.Display.setRotation(1);
+  // M5Unified boots this panel in portrait, so apply the saved rotation before
+  // the first draw; geometry still comes from the live axes afterwards.
+  M5.Display.setRotation(settings::rotationFor(appliedOrientation_));
 
   const int width = M5.Display.width();
   const int height = M5.Display.height();
@@ -95,9 +103,147 @@ void M5Ui::begin() {
 
   screen_ = Screen::Idle;
   lines_ = ui::idleBodyLines();
-  footer_ = "C hold=Power off";
+  footer_.clear();
   redraw();
   ready_ = true;
+}
+
+void M5Ui::poll() {
+  if (!ready_ || settings_ == nullptr || !settings_->enabled() ||
+      screen_ != Screen::Idle || menu_.active()) {
+    return;
+  }
+  if (!M5.BtnA.wasHold() && !M5.BtnA.wasReleaseFor(kSettingsHoldMs)) {
+    return;
+  }
+  menu_.open();
+  if (!menu_.active()) {
+    return;
+  }
+  screen_ = Screen::Menu;
+  appliedOrientation_ = menu_.view().orientation;
+  redraw();
+  runSettings();
+}
+
+void M5Ui::runSettings() {
+  const auto viewChanged = [](const settings::MenuView& a,
+                              const settings::MenuView& b) {
+    return a.title != b.title || a.items != b.items ||
+           a.selected != b.selected || a.windowStart != b.windowStart ||
+           a.moreAbove != b.moreAbove || a.moreBelow != b.moreBelow ||
+           a.footer != b.footer || a.notice != b.notice;
+  };
+
+  settings::MenuView shown = menu_.view();
+  uint32_t lastChrome = millis();
+  for (;;) {
+    M5.update();
+    if (powerOffRequested()) {
+      powerOff();
+    }
+    // main() is blocked inside this loop, so keep draining CTAP requests here.
+    fido_ble::FidoBle* ble = fido_ble::activeInstance();
+    if (ble != nullptr) {
+      ble->loop();
+      (void)ble->consumeCancelRequest();
+    }
+    if (!menu_.active() || screen_ != Screen::Menu) {
+      break;
+    }
+
+    if (M5.BtnPWR.wasClicked()) {
+      menu_.previous();
+    }
+    if (M5.BtnB.wasClicked()) {
+      menu_.next();
+    }
+    if (M5.BtnA.wasClicked()) {
+      menu_.activate();
+    }
+    menu_.tick(millis());
+
+    const settings::MenuView view = menu_.view();
+    if (!menu_.active() || screen_ != Screen::Menu) {
+      break;
+    }
+    if (view.orientation != appliedOrientation_) {
+      appliedOrientation_ = view.orientation;
+      M5.Display.setRotation(settings::rotationFor(appliedOrientation_));
+      redraw();
+      shown = settings::MenuView{};
+    }
+    if (viewChanged(view, shown)) {
+      drawMenu(view);
+      shown = view;
+    }
+
+    const uint32_t now = millis();
+    if (static_cast<uint32_t>(now - lastChrome) >= kKeepaliveIntervalMs) {
+      refreshChrome();
+      lastChrome = now;
+    }
+    delay(kPollDelayMs);
+  }
+  menu_.close();
+  if (screen_ == Screen::Menu) {
+    showIdle();
+  }
+}
+
+void M5Ui::drawMenu(const settings::MenuView& view) {
+  const int height = M5.Display.height();
+  const ui::StatusCardRect rect =
+      ui::statusCardRect(M5.Display.width(), height);
+  M5.Display.drawRect(rect.x, rect.y, rect.width, rect.height, kDim);
+  // runSettings() repaints this card in place instead of clearing the screen,
+  // so every draw must erase the previous selection highlight first.
+  M5.Display.fillRect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2,
+                      kBlack);
+
+  const int textX = rect.x + 4;
+  int maxWidth = M5.Display.width() - textX - 10;
+  if (maxWidth < 1) {
+    maxWidth = 1;
+  }
+  int lineHeight = M5.Display.fontHeight();
+  if (lineHeight < 1) {
+    lineHeight = 1;
+  }
+  int maxLines = (rect.height - 10) / lineHeight;
+  if (maxLines < 1) {
+    maxLines = 1;
+  }
+
+  std::vector<std::string> rows;
+  rows.push_back(view.title);
+  int selectedRow = -1;
+  for (size_t i = 0; i < view.items.size(); ++i) {
+    rows.push_back(view.items[i]);
+    if (i == view.selected) {
+      selectedRow = static_cast<int>(rows.size()) - 1;
+    }
+  }
+  if (!view.notice.empty()) {
+    rows.push_back(view.notice);
+  }
+  const std::vector<std::string> fitted =
+      ui::fitCardLines(rows, maxLines, maxWidth, measureTextWidth);
+
+  int y = rect.y + 3;
+  for (size_t i = 0; i < fitted.size(); ++i) {
+    const bool selected = static_cast<int>(i) == selectedRow;
+    if (selected) {
+      M5.Display.fillRect(rect.x + 1, y - 1, rect.width - 2, lineHeight + 1,
+                          kBlue);
+    }
+    M5.Display.setTextColor(selected ? kBlack : kWhite,
+                            selected ? kBlue : kBlack);
+    M5.Display.setCursor(textX, y);
+    M5.Display.print(fitted[i].c_str());
+    y += lineHeight;
+  }
+  drawFooter(view.footer.c_str());
 }
 
 void M5Ui::sendUpNeeded() const {
@@ -231,8 +377,21 @@ void M5Ui::drawScreen() {
     if (!lines_.empty()) {
       drawWrapped(lines_[0], 4);
     }
-    M5.Display.setCursor(4, M5.Display.height() - 8);
-    M5.Display.print("C hold=Power off");
+    const std::vector<std::string> footerLines = ui::idleFooterLines();
+    const int height = M5.Display.height();
+    if (footerLines.size() > 0) {
+      M5.Display.setCursor(4, height - 16);
+      M5.Display.print(footerLines[0].c_str());
+    }
+    if (footerLines.size() > 1) {
+      M5.Display.setCursor(4, height - 8);
+      M5.Display.print(footerLines[1].c_str());
+    }
+    return;
+  }
+
+  if (screen_ == Screen::Menu) {
+    drawMenu(menu_.view());
     return;
   }
 
@@ -267,6 +426,7 @@ void M5Ui::showIdle() {
   if (!ready_) {
     return;
   }
+  menu_.close();
   screen_ = Screen::Idle;
   lines_ = ui::idleBodyLines();
   footer_ = "C hold=Power off";
@@ -280,6 +440,7 @@ void M5Ui::showStatus(const std::string& text) {
     Serial.println("FIDO: display unavailable; status screen suppressed");
     return;
   }
+  menu_.close();
   screen_ = Screen::Status;
   badge_ = "Status";
   lines_ = {text};
@@ -294,7 +455,7 @@ ui::UiResult M5Ui::confirm(const char* title, const std::string& rpId,
     Serial.println("FIDO: display unavailable; rejecting confirmation");
     return UiResult::Rejected;
   }
-
+  menu_.close();
   screen_ = Screen::Prompt;
   badge_ = title;
   lines_ = {rpId, std::string("User: ") + user};
@@ -349,6 +510,7 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
       names.size() > static_cast<size_t>(INT_MAX)) {
     return kAccountRejected;
   }
+  menu_.close();
 
   size_t index = 0;
   const uint32_t start = millis();
@@ -411,7 +573,7 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
     }
     bool changed = confirmPress == PressResult::Changed;
     changed = applyButton(1, M5.BtnB.wasClicked()) == PressResult::Changed || changed;
-    changed = applyButton(2, M5.BtnC.wasClicked()) == PressResult::Changed || changed;
+    changed = applyButton(2, M5.BtnPWR.wasClicked()) == PressResult::Changed || changed;
     char footer[48];
     std::snprintf(footer, sizeof(footer), "A=OK B=Next C=Prev %lus",
                   static_cast<unsigned long>(remainingSecond));

@@ -8,6 +8,8 @@
 #include "ble/FidoBle.h"
 #include "crypto/MbedTlsCrypto.h"
 #include "fido2/Authenticator.h"
+#include "settings/CredentialAccountManager.h"
+#include "settings/Settings.h"
 #include "storage/CredentialStore.h"
 #include "storage/NvsStorageBackend.h"
 #include "storage/StorageBackend.h"
@@ -156,6 +158,8 @@ class FallbackUi final : public ui::Ui {
 crypto::MbedTlsCrypto crypto;
 storage::NvsStorageBackend storageBackend;
 storage::CredentialStore credentialStore(crypto, storageBackend);
+settings::SettingsStore settingsStore(storageBackend);
+settings::CredentialAccountManager accountManager(credentialStore);
 ui::M5Ui m5Ui;
 RejectingUi rejectingUi;
 FallbackUi fallbackUi(m5Ui, rejectingUi);
@@ -208,16 +212,21 @@ void setup() {
     Serial.println("SELFTEST OK");
   }
 #else
+  // Settings must only touch NVS after the backend is open. Enable it before
+  // M5Ui::begin() so the saved orientation is applied to the first draw.
+  const bool storageReady = storageBackend.begin();
+  settingsStore.enable(storageReady);
+
   // M5Ui detects a missing/failed display and stays fail-closed; in that case
   // keep the reject-only UI selected and log the degraded state.
-  m5Ui.begin();
+  m5Ui.begin(settingsStore, accountManager);
   if (m5Ui.ready()) {
     fallbackUi.usePrimary();
   } else {
     Serial.println("FIDO: M5 UI unavailable; reject-only fallback active");
   }
 
-  if (!storageBackend.begin()) {
+  if (!storageReady) {
     Serial.println("FIDO: NVS backend begin failed; BLE disabled");
     return;
   }
@@ -235,6 +244,7 @@ void loop() {
 #ifndef FIDO_SELFTEST
   if (bleStarted) {
     ble.loop();
+    m5Ui.poll();
   }
 #endif
 }

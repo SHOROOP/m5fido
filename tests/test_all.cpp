@@ -3999,6 +3999,13 @@ void test_statusformat_fit_card_lines_budget(void) {
   TEST_ASSERT_EQUAL_size_t(3, small.size());
 }
 
+void test_idle_footer_has_settings_hint(void) {
+  const std::vector<std::string> lines = ui::idleFooterLines();
+  TEST_ASSERT_EQUAL_size_t(2, lines.size());
+  TEST_ASSERT_EQUAL_STRING("A hold=Settings", lines[0].c_str());
+  TEST_ASSERT_EQUAL_STRING("C hold=Power off", lines[1].c_str());
+}
+
 void test_statusformat_card_rect_both_orientations(void) {
   const ui::StatusCardRect landscape = ui::statusCardRect(240, 135);
   TEST_ASSERT_EQUAL_INT(3, landscape.x);
@@ -4300,6 +4307,7 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_battery_percent);
   RUN_TEST(test_statusformat_low_battery_threshold);
   RUN_TEST(test_statusformat_ble_state_labels);
+  RUN_TEST(test_idle_footer_has_settings_hint);
   RUN_TEST(test_fidoble_connected_is_const_bool_query);
   RUN_TEST(test_statusformat_card_rect_both_orientations);
   RUN_TEST(test_idle_body_has_no_ble_status_duplicate);

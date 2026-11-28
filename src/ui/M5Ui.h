@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "../settings/CredentialAccountManager.h"
+#include "../settings/Settings.h"
 #include "Ui.h"
 
 namespace ui {
@@ -33,7 +35,15 @@ class M5Ui final : public Ui {
   // Call once after M5.begin() and after HOLD has been driven HIGH. Re-call is
   // harmless. If no display is detected, every prompt fails closed with
   // UiResult::Rejected and selectAccount() returns kAccountRejected.
-  void begin();
+  // Settings are inert until the dependencies are attached here; the orientation
+  // is loaded from storage and applied before the first draw.
+  void begin(settings::SettingsStore& settings,
+             settings::CredentialAccountManager& accounts);
+
+  // Called once per Arduino loop() while BLE is running. A long A press is
+  // accepted only on the idle screen; the settings loop is blocking and
+  // returns only after the menu closes or a CTAP prompt takes over.
+  void poll();
 
   // True when a display was detected and begin() completed. main() uses this
   // to choose the reject-only fallback when M5/M5Ui initialisation fails.
@@ -48,7 +58,7 @@ class M5Ui final : public Ui {
   void showIdle() override;
 
  private:
-  enum class Screen : uint8_t { Idle, Prompt, Status };
+  enum class Screen : uint8_t { Idle, Prompt, Status, Menu };
 
   UiResult confirm(const char* title, const std::string& rpId,
                    const std::string& user);
@@ -57,7 +67,9 @@ class M5Ui final : public Ui {
   void drawFooter(const char* footer);
   void drawCard(const char* badge, const std::vector<std::string>& lines,
                 const char* footer);
-  void drawScreen();
+  void drawMenu(const settings::MenuView& view);
+   void runSettings();
+   void drawScreen();
   void syncChrome();
   void redraw();
   void refreshChrome();
@@ -74,6 +86,10 @@ class M5Ui final : public Ui {
   int batteryLevel_ = -1;
   bool bleConnected_ = false;
   bool ready_;
+   settings::SettingsStore* settings_ = nullptr;
+   settings::CredentialAccountManager* accounts_ = nullptr;
+   settings::SettingsMenu menu_;
+   settings::Orientation appliedOrientation_ = settings::kDefaultOrientation;
 };
 
 }  // namespace ui

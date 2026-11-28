@@ -11,6 +11,12 @@ inline std::vector<std::string> idleBodyLines() {
   return {"Waiting for a client..."};
 }
 
+// Both lines are printed in the footer strip on the idle screen. The first one
+// is the only visible hint that a long A press opens the settings menu.
+inline std::vector<std::string> idleFooterLines() {
+  return {"A hold=Settings", "C hold=Power off"};
+}
+
 constexpr int kStatusBarHeight = 18;
 
 struct StatusCardRect {
