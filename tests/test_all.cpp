@@ -3927,6 +3927,34 @@ void test_statusformat_ble_state_labels(void) {
   TEST_ASSERT_EQUAL_STRING("connected", ui::bleStateLabel(true));
 }
 
+void test_status_refresh_due_uses_its_own_interval(void) {
+  TEST_ASSERT_FALSE(ui::statusRefreshDue(0, 0, 100));
+  TEST_ASSERT_FALSE(ui::statusRefreshDue(99, 0, 100));
+  TEST_ASSERT_TRUE(ui::statusRefreshDue(100, 0, 100));
+  TEST_ASSERT_TRUE(ui::statusRefreshDue(250, 0, 100));
+  TEST_ASSERT_FALSE(ui::statusRefreshDue(500, 500, 0));
+}
+
+void test_status_refresh_due_survives_millis_wrap(void) {
+  const uint32_t last = 0xFFFFFFB0u;  // 80 ms before millis() wraps.
+  TEST_ASSERT_FALSE(ui::statusRefreshDue(5u, last, 100));   // 85 ms elapsed
+  TEST_ASSERT_TRUE(ui::statusRefreshDue(20u, last, 100));  // 100 ms elapsed
+}
+
+void test_status_snapshot_changed_detects_ble_disconnect(void) {
+  const ui::StatusSnapshot connected{87, true};
+  const ui::StatusSnapshot disconnected{87, false};
+  TEST_ASSERT_TRUE(ui::statusSnapshotChanged(connected, disconnected));
+  TEST_ASSERT_FALSE(ui::statusSnapshotChanged(disconnected, disconnected));
+  TEST_ASSERT_TRUE(ui::statusSnapshotChanged(disconnected, connected));
+}
+
+void test_status_snapshot_changed_detects_battery_change(void) {
+  TEST_ASSERT_FALSE(ui::statusSnapshotChanged({-1, false}, {-1, false}));
+  TEST_ASSERT_TRUE(ui::statusSnapshotChanged({-1, false}, {0, false}));
+  TEST_ASSERT_TRUE(ui::statusSnapshotChanged({100, true}, {99, true}));
+}
+
 void test_fidoble_connected_is_const_bool_query(void) {
   TEST_ASSERT_TRUE(HasConstBoolConnected<fido_ble::FidoBle>::value);
 }
@@ -4567,6 +4595,10 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_battery_percent);
   RUN_TEST(test_statusformat_low_battery_threshold);
   RUN_TEST(test_statusformat_ble_state_labels);
+  RUN_TEST(test_status_refresh_due_uses_its_own_interval);
+  RUN_TEST(test_status_refresh_due_survives_millis_wrap);
+  RUN_TEST(test_status_snapshot_changed_detects_ble_disconnect);
+  RUN_TEST(test_status_snapshot_changed_detects_battery_change);
   RUN_TEST(test_idle_footer_has_settings_hint);
   RUN_TEST(test_fidoble_connected_is_const_bool_query);
   RUN_TEST(test_statusformat_card_rect_both_orientations);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -135,6 +136,27 @@ inline bool batteryLevelIsLow(int level) {
 
 inline const char* bleStateLabel(bool connected) {
   return connected ? "connected" : "advertising";
+}
+
+// Status-bar sampling has its own timer: CTAP keepalives stop when a prompt
+// closes, while the host may disconnect at any time afterwards. Subtraction is
+// wrap-safe, as for millis() itself.
+inline bool statusRefreshDue(uint32_t now, uint32_t last, uint32_t interval) {
+  return interval > 0 && static_cast<uint32_t>(now - last) >= interval;
+}
+
+// What the bar paints: only these two values can change without a screen
+// redraw. A disconnect after a CTAP response must repaint just as a battery
+// change does.
+struct StatusSnapshot {
+  int batteryLevel;
+  bool bleConnected;
+};
+
+inline bool statusSnapshotChanged(const StatusSnapshot& cached,
+                                  const StatusSnapshot& current) {
+  return cached.batteryLevel != current.batteryLevel ||
+         cached.bleConnected != current.bleConnected;
 }
 
 // A hold that began while a CTAP screen was active must not open settings on

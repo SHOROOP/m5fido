@@ -20,6 +20,7 @@ namespace {
 // emits PROCESSING (0x01) before dispatch, but loop() cannot run while a
 // blocking UI waits for a button, so the UI sends UPNEEDED (0x02) itself.
 constexpr uint32_t kKeepaliveIntervalMs = 100;
+constexpr uint32_t kStatusRefreshIntervalMs = 100;
 constexpr uint32_t kPollDelayMs = 10;
 constexpr uint32_t kPowerOffHoldMs = 1000;
 constexpr uint32_t kSettingsHoldMs = 1000;
@@ -164,6 +165,15 @@ void M5Ui::begin(settings::SettingsStore& settings,
 }
 
 void M5Ui::poll() {
+  const uint32_t now = millis();
+  // Keep sampling the bar even in idle: after a response the host can drop the
+  // BLE link later than the IdleGuard redraw, and no CTAP keepalive is running.
+  if (ready_ &&
+      ui::statusRefreshDue(now, lastChrome_, kStatusRefreshIntervalMs)) {
+    refreshChrome();
+    lastChrome_ = now;
+  }
+
   const bool holdDetected =
       M5.BtnA.wasHold() || M5.BtnA.wasReleaseFor(kSettingsHoldMs);
   // An A hold that started on a CTAP screen stays suppressed until A is fully
@@ -485,12 +495,13 @@ void M5Ui::redraw() {
 }
 
 void M5Ui::refreshChrome() {
-  const int level = static_cast<int>(M5.Power.getBatteryLevel());
   const fido_ble::FidoBle* ble = fido_ble::activeInstance();
-  const bool connected = ble != nullptr && ble->connected();
-  if (level != batteryLevel_ || connected != bleConnected_) {
-    batteryLevel_ = level;
-    bleConnected_ = connected;
+  const ui::StatusSnapshot current{
+      static_cast<int>(M5.Power.getBatteryLevel()),
+      ble != nullptr && ble->connected()};
+  if (ui::statusSnapshotChanged({batteryLevel_, bleConnected_}, current)) {
+    batteryLevel_ = current.batteryLevel;
+    bleConnected_ = current.bleConnected;
     // Only the indicators changed; redrawing the whole screen here would blank
     // the confirmation card every time the battery reading jitters.
     drawStatusBar();
