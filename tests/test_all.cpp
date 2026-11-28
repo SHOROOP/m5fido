@@ -351,6 +351,32 @@ void test_cbor_nested_map(void) {
   TEST_ASSERT_TRUE(reader.done());
 }
 
+void test_cbor_rejects_duplicate_map_keys(void) {
+  const util::Bytes flat = {0xA2, 0x61, 'a', 0x01, 0x61, 'a', 0x02};
+  cbor::Reader flatReader(spanOf(flat));
+  size_t count = 0;
+  TEST_ASSERT_FALSE(flatReader.enterMap(count));
+
+  const util::Bytes nested = {0xA1, 0x61, 'k', 0xA2, 0x61, 'a', 0x01,
+                              0x61, 'a', 0x02};
+  cbor::Reader nestedReader(spanOf(nested));
+  TEST_ASSERT_TRUE(nestedReader.enterMap(count));
+  util::ByteSpan key;
+  TEST_ASSERT_TRUE(nestedReader.readText(key));
+  TEST_ASSERT_EQUAL_size_t(1, key.size);
+  TEST_ASSERT_FALSE(nestedReader.enterMap(count));
+
+  uint8_t buf[64];
+  cbor::Writer writer(buf, sizeof(buf));
+  TEST_ASSERT_TRUE(writer.beginMap(17));
+  for (uint64_t i = 0; i < 17; ++i) {
+    TEST_ASSERT_TRUE(writer.writeUint(i));
+    TEST_ASSERT_TRUE(writer.writeUint(0));
+  }
+  cbor::Reader manyReader(writer.result());
+  TEST_ASSERT_FALSE(manyReader.enterMap(count));
+}
+
 void test_cbor_rejects_malformed(void) {
   // Truncated unsigned integer (missing low byte).
   const util::Bytes truncatedUint = {0x19, 0x01};
@@ -4794,6 +4820,7 @@ int main(int, char **) {
   RUN_TEST(test_cbor_negative_boundaries);
   RUN_TEST(test_cbor_bytes_and_text);
   RUN_TEST(test_cbor_nested_map);
+  RUN_TEST(test_cbor_rejects_duplicate_map_keys);
   RUN_TEST(test_cbor_rejects_malformed);
   RUN_TEST(test_cbor_writer_overflow);
   RUN_TEST(test_cbor_bool_and_null);

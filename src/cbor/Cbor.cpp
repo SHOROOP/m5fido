@@ -232,8 +232,50 @@ bool Reader::enterMap(size_t& count) {
   if (!peek(head) || head.major != kMajorMap) {
     return false;
   }
+
+  // CTAP maps are shallow and tiny. Comparing the raw key bytes (not just
+  // their decoded value) keeps distinct CBOR encodings from colliding.
+  constexpr size_t kMaxCheckedKeys = 16;
+  struct KeySpan {
+    const uint8_t* data;
+    size_t size;
+  };
+  KeySpan keys[kMaxCheckedKeys];
+  size_t seen = 0;
+
+  const size_t content = head.payload;
+  pos_ = content;
+  hasHead_ = false;
+  if (head.arg > kMaxCheckedKeys) {
+    pos_ = size_;
+    return false;
+  }
+  for (uint64_t i = 0; i < head.arg; ++i) {
+    const size_t keyStart = pos_;
+    if (!skipItem(0)) {
+      pos_ = size_;
+      hasHead_ = false;
+      return false;
+    }
+    const size_t keySize = pos_ - keyStart;
+    for (size_t j = 0; j < seen; ++j) {
+      if (keys[j].size == keySize &&
+          std::memcmp(keys[j].data, data_ + keyStart, keySize) == 0) {
+        pos_ = size_;
+        hasHead_ = false;
+        return false;
+      }
+    }
+    keys[seen++] = KeySpan{data_ + keyStart, keySize};
+    if (!skipItem(0)) {
+      pos_ = size_;
+      hasHead_ = false;
+      return false;
+    }
+  }
+
   count = static_cast<size_t>(head.arg);
-  pos_ = head.payload;
+  pos_ = content;
   hasHead_ = false;
   return true;
 }
