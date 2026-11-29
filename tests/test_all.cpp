@@ -5365,6 +5365,13 @@ void test_fidoble_fragment_size_from_mtu(void) {
   TEST_ASSERT_EQUAL_size_t(512, fido_ble::fragmentSizeForMtu(999));
 }
 
+void test_fidoble_queue_full_boundary(void) {
+  TEST_ASSERT_EQUAL_size_t(4, fido_ble::kMaxQueuedRequests);
+  TEST_ASSERT_FALSE(fido_ble::queueIsFull(3));
+  TEST_ASSERT_TRUE(fido_ble::queueIsFull(4));
+  TEST_ASSERT_TRUE(fido_ble::queueIsFull(5));
+}
+
 void test_ctap_is_cancel_request_both_encodings(void) {
   const util::Bytes prefixed = {0x03, 0xA0};
   TEST_ASSERT_TRUE(ctap::isCancelRequest(spanOf(prefixed)));
@@ -6219,5 +6226,6 @@ int main(int, char **) {
   RUN_TEST(test_fidoble_fido_characteristics_require_encryption);
   RUN_TEST(test_fidoble_pairing_requests_encryption_without_mitm);
   RUN_TEST(test_fidoble_fragment_size_from_mtu);
+  RUN_TEST(test_fidoble_queue_full_boundary);
   return UNITY_END();
 }

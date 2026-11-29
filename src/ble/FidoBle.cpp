@@ -34,8 +34,6 @@ constexpr char kStatusUuid[] = "F1D0FFF2-DEAA-ECEE-B42F-C9BA7ED623BB";
 constexpr char kLengthUuid[] = "F1D0FFF3-DEAA-ECEE-B42F-C9BA7ED623BB";
 constexpr char kRevisionUuid[] = "F1D0FFF4-DEAA-ECEE-B42F-C9BA7ED623BB";
 
-constexpr size_t kMaxQueuedRequests = 4;
-
 struct Request {
   uint8_t cmd;
   util::Bytes payload;
@@ -79,7 +77,7 @@ struct FidoBle::Impl {
   std::queue<Request> requests;
   bool restartAdvertising;
   bool keepaliveActive;
-  bool queueDropped;
+  uint32_t droppedRequests;
   // Set directly by BLE callbacks so a blocking UI prompt can react without
   // waiting for loop() to drain the request queue.
   util::CancelFlag hostCancel;
@@ -175,9 +173,9 @@ struct FidoBle::Impl {
       }
     }
 
-    if (requests.size() >= kMaxQueuedRequests) {
-      // Log from loop(), never from the BLE callback.
-      queueDropped = true;
+    if (queueIsFull(requests.size())) {
+      // Reply and log from loop(), never from the BLE callback.
+      ++droppedRequests;
       return;
     }
     requests.push(std::move(request));
@@ -277,7 +275,7 @@ FidoBle::Impl::Impl(fido2::Authenticator& auth)
       peerConnected(false),
       restartAdvertising(false),
       keepaliveActive(false),
-      queueDropped(false) {}
+      droppedRequests(0) {}
 
 FidoBle::FidoBle(fido2::Authenticator& authenticator)
     : impl_(new Impl(authenticator)) {
@@ -377,14 +375,14 @@ void FidoBle::begin() {
 
 void FidoBle::loop() {
   bool restart = false;
-  bool dropped = false;
+  uint32_t dropped = 0;
   std::queue<Request> pending;
   {
     std::lock_guard<std::mutex> lock(impl_->stateMutex);
     restart = impl_->restartAdvertising;
     impl_->restartAdvertising = false;
-    dropped = impl_->queueDropped;
-    impl_->queueDropped = false;
+    dropped = impl_->droppedRequests;
+    impl_->droppedRequests = 0;
     std::swap(pending, impl_->requests);
   }
   // A disconnect with no active prompt leaves no queued CANCEL; clear pending
@@ -395,8 +393,9 @@ void FidoBle::loop() {
   if (restart) {
     BLEDevice::startAdvertising();
   }
-  if (dropped) {
-    Serial.println("BLE: request queue full, dropping frame");
+  if (dropped != 0) {
+    Serial.printf("BLE: request queue full, %u frame(s) dropped\n",
+                  static_cast<unsigned>(dropped));
   }
   while (!pending.empty()) {
     const Request request = std::move(pending.front());
@@ -442,6 +441,12 @@ void FidoBle::loop() {
       sendResponse(CMD_MSG, response);
     } else {
       const util::Bytes error = {ctap::statusCode(status)};
+      sendResponse(CMD_ERROR, error);
+    }
+  }
+  if (dropped != 0) {
+    const util::Bytes error = {ctap::statusCode(ctap::Status::NOT_ALLOWED)};
+    for (uint32_t i = 0; i < dropped; ++i) {
       sendResponse(CMD_ERROR, error);
     }
   }

@@ -29,6 +29,8 @@ constexpr uint8_t kFidoPairingAuthMode = 0x09;
 constexpr size_t kDefaultFragmentSize = 20;  // ATT_MTU 23 minus 3 bytes.
 constexpr uint16_t kDefaultAttMtu = 23;
 constexpr uint16_t kRequestedMtu = 517;  // 514-byte ATT payload, > 512.
+constexpr size_t kMaxQueuedRequests = 4;
+inline bool queueIsFull(size_t queued) { return queued >= kMaxQueuedRequests; }
 
 inline size_t fragmentSizeForMtu(uint16_t mtu) {
   const size_t payload =
