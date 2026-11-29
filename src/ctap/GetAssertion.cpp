@@ -164,11 +164,10 @@ ctap::Status Authenticator::getAssertion(
     }
   }
 
-  // Multiple accounts for one RP are offered to the user once. When the user
-  // makes an explicit choice, only that credential is issued: telling the host
-  // that more assertions follow would make it call getNextAssertion for every
-  // other account and ask for another button press each time. Without a choice
-  // (timeout/cancel), all candidates remain available via getNextAssertion.
+  // Multiple accounts for one RP are offered to the user once. Only an explicit
+  // in-range choice issues an assertion: telling the host that more assertions
+  // follow would make it call getNextAssertion for every other account and ask
+  // for another button press each time. Any negative result ends the command.
   const size_t total = pendingAssertions_.size();
   if (total > 1) {
     std::vector<std::string> names;
@@ -178,14 +177,17 @@ ctap::Status Authenticator::getAssertion(
                           : pendingAssertions_[i].userName);
     }
     const int selection = ui_.selectAccount(names);
-    if (selection == ui::M5Ui::kAccountCanceled ||
-        selection == ui::M5Ui::kAccountRejected) {
-      // Both gestures end the operation at the picker; neither may fall
-      // through to the follow-up approval prompt.
+    if (selection < 0) {
+      // No choice ends the operation at the picker; none may fall through to
+      // the follow-up approval prompt.
+      ctap::Status status = ctap::Status::OPERATION_DENIED;
+      if (selection == ui::M5Ui::kAccountCanceled) {
+        status = ctap::Status::KEEPALIVE_CANCEL;
+      } else if (selection == ui::M5Ui::kAccountTimeout) {
+        status = ctap::Status::USER_ACTION_TIMEOUT;
+      }
       clearPendingAssertions();
-      return selection == ui::M5Ui::kAccountCanceled
-                 ? ctap::Status::KEEPALIVE_CANCEL
-                 : ctap::Status::OPERATION_DENIED;
+      return status;
     }
     if (selection >= 0 && static_cast<size_t>(selection) < total) {
       // Any non-negative in-range return is an actual selection (0 means the

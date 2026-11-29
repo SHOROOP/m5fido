@@ -3349,11 +3349,9 @@ void test_getassertion_multiple_accounts(void) {
   TEST_ASSERT_TRUE(store.save(bob));
 
   ui::FakeUi ui;
-  // No active choice: both credentials stay in the sequence and are fetched
-  // with getNextAssertion. An explicit choice is covered by the test below.
-  ui.selection = ui::M5Ui::kAccountTimeout;
+  ui.selection = 0;
   fido2::Authenticator authenticator(crypto, store, ui);
-  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  const ctap::GetAssertionRequest request = baseGetAssertionRequest();
 
   util::Bytes first;
   TEST_ASSERT_EQUAL_INT(
@@ -3364,71 +3362,60 @@ void test_getassertion_multiple_accounts(void) {
   TEST_ASSERT_EQUAL_STRING("bob", ui.shownNames[1].c_str());
   TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
                         static_cast<int>(ui.lastPrompt));
-  // One account selection plus one confirmation for this first issuance.
-  TEST_ASSERT_EQUAL_INT(2, ui.calls);
+  TEST_ASSERT_EQUAL_INT(2, ui.calls);  // picker + one approval
   const ParsedAssertion parsedFirst = parseAssertion(first);
-  TEST_ASSERT_TRUE(parsedFirst.hasNumberOfCredentials);
-  TEST_ASSERT_EQUAL_UINT64(2, parsedFirst.numberOfCredentials);
-  TEST_ASSERT_FALSE(parsedFirst.hasUserSelected);
+  TEST_ASSERT_FALSE(parsedFirst.hasNumberOfCredentials);
+  TEST_ASSERT_TRUE(parsedFirst.hasUserSelected);
   assertSameBytes(idA, parsedFirst.credentialId);
   TEST_ASSERT_EQUAL_STRING("alice", parsedFirst.userName.c_str());
   TEST_ASSERT_EQUAL_UINT32(
       8, parseAssertionAuthData(parsedFirst.authData).signCount);
   assertAssertionSignature(crypto, keyA, request, parsedFirst);
+  util::Bytes noNext;
+  TEST_ASSERT_EQUAL_HEX8(0x30,
+                         ctap::statusCode(authenticator.getNextAssertion(noNext)));
+  TEST_ASSERT_EQUAL_size_t(0, noNext.size());
+}
 
-  util::Bytes second;
+void test_getassertion_picker_timeout_aborts(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes keyA = patternedBytes(32, 2, 11);
+  const util::Bytes keyB = patternedBytes(32, 2, 12);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA), spanOf(rpHash));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB), spanOf(rpHash));
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(keyA, idA, "example.com", "alice")));
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(keyB, idB, "example.com", "bob")));
+  const ctap::GetAssertionRequest request = baseGetAssertionRequest();
+
+  ui::FakeUi ui;
+  ui.selection = ui::M5Ui::kAccountTimeout;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  util::Bytes response;
   TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::OK),
-      static_cast<int>(authenticator.getNextAssertion(second)));
-  const ParsedAssertion parsedSecond = parseAssertion(second);
-  assertSameBytes(idB, parsedSecond.credentialId);
-  TEST_ASSERT_EQUAL_STRING("bob", parsedSecond.userName.c_str());
-  TEST_ASSERT_TRUE(parsedSecond.hasNumberOfCredentials);
-  TEST_ASSERT_EQUAL_UINT64(2, parsedSecond.numberOfCredentials);
-  TEST_ASSERT_FALSE(parsedSecond.hasUserSelected);
-  TEST_ASSERT_EQUAL_UINT32(
-      4, parseAssertionAuthData(parsedSecond.authData).signCount);
-  assertAssertionSignature(crypto, keyB, request, parsedSecond);
-  TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
-                        static_cast<int>(ui.lastPrompt));
-  // A second, independent confirmation was required for getNextAssertion.
-  TEST_ASSERT_EQUAL_INT(3, ui.calls);
+      static_cast<int>(ctap::Status::USER_ACTION_TIMEOUT),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  TEST_ASSERT_EQUAL_INT(1, ui.calls);  // picker only; no approval screen
+  util::Bytes next;
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::NOT_ALLOWED),
+                        static_cast<int>(authenticator.getNextAssertion(next)));
+  TEST_ASSERT_EQUAL_size_t(0, next.size());
 
-  util::Bytes third;
-  const ctap::Status exhausted = authenticator.getNextAssertion(third);
-  TEST_ASSERT_EQUAL_HEX8(0x30, ctap::statusCode(exhausted));
-  TEST_ASSERT_EQUAL_size_t(0, third.size());
-
-  // A fresh getAssertion resets the sequence, and cancel() invalidates it.
-  util::Bytes restarted;
+  ui::FakeUi unknownUi;
+  unknownUi.selection = -99;
+  fido2::Authenticator unknown(crypto, store, unknownUi);
+  util::Bytes unknownResponse;
   TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::OK),
-      static_cast<int>(authenticator.getAssertion(request, restarted)));
-  authenticator.cancel();
-  util::Bytes afterCancel;
-  TEST_ASSERT_EQUAL_HEX8(
-      0x30, ctap::statusCode(authenticator.getNextAssertion(afterCancel)));
-  TEST_ASSERT_EQUAL_size_t(0, afterCancel.size());
-
-  // Every getNextAssertion issuance needs its own fresh confirmation.
-  util::Bytes again;
-  TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::OK),
-      static_cast<int>(authenticator.getAssertion(request, again)));
-  ui.pushResult(ui::UiResult::Rejected);
-  util::Bytes deniedNext;
-  TEST_ASSERT_EQUAL_HEX8(
-      0x27, ctap::statusCode(authenticator.getNextAssertion(deniedNext)));
-  TEST_ASSERT_EQUAL_size_t(0, deniedNext.size());
-
-  TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::OK),
-      static_cast<int>(authenticator.getAssertion(request, again)));
-  ui.pushResult(ui::UiResult::Timeout);
-  util::Bytes timedOutNext;
-  TEST_ASSERT_EQUAL_HEX8(
-      0x2F, ctap::statusCode(authenticator.getNextAssertion(timedOutNext)));
-  TEST_ASSERT_EQUAL_size_t(0, timedOutNext.size());
+      static_cast<int>(ctap::Status::OPERATION_DENIED),
+      static_cast<int>(unknown.getAssertion(request, unknownResponse)));
+  TEST_ASSERT_EQUAL_size_t(0, unknownResponse.size());
+  TEST_ASSERT_EQUAL_INT(1, unknownUi.calls);
 }
 
 void test_getassertion_no_credentials(void) {
@@ -3700,18 +3687,16 @@ void test_getassertion_user_selected_reflects_selection(void) {
       store.save(sampleCredential(keyB, idB, "example.com", "bob")));
   const ctap::GetAssertionRequest request = baseGetAssertionRequest();
 
-  // A picker timeout means the UI reported no choice: key 0x06 is omitted.
+  // A picker timeout ends the command at the picker: no approval, no assertion.
   ui::FakeUi noChoiceUi;
   noChoiceUi.selection = ui::M5Ui::kAccountTimeout;
   fido2::Authenticator noChoice(crypto, store, noChoiceUi);
   util::Bytes response;
   TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(ctap::Status::USER_ACTION_TIMEOUT),
       static_cast<int>(noChoice.getAssertion(request, response)));
-  const ParsedAssertion noChoiceParsed = parseAssertion(response);
-  TEST_ASSERT_TRUE(noChoiceParsed.hasNumberOfCredentials);
-  TEST_ASSERT_EQUAL_UINT64(2, noChoiceParsed.numberOfCredentials);
-  TEST_ASSERT_FALSE(noChoiceParsed.hasUserSelected);
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  TEST_ASSERT_EQUAL_INT(1, noChoiceUi.calls);
 
   // A non-negative in-range result (including 0) is a real selection.
   ui::FakeUi selectedUi;
@@ -4868,55 +4853,6 @@ void test_getassertion_uv_with_verified_token(void) {
       static_cast<int>(authenticator.getAssertion(request, response)));
 }
 
-void test_getnextassertion_rejects_expired_uv(void) {
-  crypto::FakeCrypto crypto;
-  storage::MemoryStorageBackend backend;
-  storage::CredentialStore store(crypto, backend);
-  TEST_ASSERT_TRUE(store.init());
-  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
-  const util::Bytes keyA = patternedBytes(32, 2, 1);
-  const util::Bytes keyB = patternedBytes(32, 2, 2);
-  TEST_ASSERT_TRUE(store.save(sampleCredential(
-      keyA, store.makeCredentialId(spanOf(keyA), spanOf(rpHash)),
-      "example.com", "alice")));
-  TEST_ASSERT_TRUE(store.save(sampleCredential(
-      keyB, store.makeCredentialId(spanOf(keyB), spanOf(rpHash)),
-      "example.com", "bob")));
-
-  ui::FakeUi ui;
-  ui.selection = ui::M5Ui::kAccountTimeout;
-  ClockAuthenticator authenticator(crypto, store, ui);
-  const PlatformKey key = makePlatformKey(crypto);
-  setPinViaClientPin(crypto, authenticator, key, "1234");
-  const util::Bytes token =
-      tokenViaClientPin(crypto, authenticator, key, "1234");
-
-  ctap::GetAssertionRequest request = baseGetAssertionRequest();
-  request.pinUvAuthProtocol = 1;
-  request.pinUvAuthParam =
-      authenticate(crypto, spanOf(token), spanOf(request.clientDataHash));
-  util::Bytes first;
-  TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::OK),
-      static_cast<int>(authenticator.getAssertion(request, first)));
-  TEST_ASSERT_TRUE((parseAssertionAuthData(parseAssertion(first).authData).flags &
-                    0x04) != 0);
-
-  // The token is 60 s old: issuing another assertion without UV would falsely
-  // claim a verification the host no longer has. Fail closed instead.
-  authenticator.now = 60000;
-  util::Bytes expired;
-  TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::PIN_AUTH_INVALID),
-      static_cast<int>(authenticator.getNextAssertion(expired)));
-  TEST_ASSERT_EQUAL_size_t(0, expired.size());
-  util::Bytes stillExpired;
-  TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::NOT_ALLOWED),
-      static_cast<int>(authenticator.getNextAssertion(stillExpired)));
-  TEST_ASSERT_EQUAL_size_t(0, stillExpired.size());
-}
-
 void test_disconnect_cancel_clears_pending_private_keys(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -5314,18 +5250,16 @@ void test_ui_select_account_index_convention(void) {
   TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::NOT_ALLOWED),
                        static_cast<int>(selected.getNextAssertion(noNext)));
 
-  // Timeout is the only "no choice" code: the first credential stays first
-  // and no userSelected flag is asserted on the wire.
+  // A picker timeout ends the command; no assertion and no approval prompt.
   ui::FakeUi timedOutUi;
   timedOutUi.selection = ui::M5Ui::kAccountTimeout;
   fido2::Authenticator timedOutAuth(crypto, store, timedOutUi);
   util::Bytes timedOutResponse;
   TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(ctap::Status::USER_ACTION_TIMEOUT),
       static_cast<int>(timedOutAuth.getAssertion(request, timedOutResponse)));
-  const ParsedAssertion parsed = parseAssertion(timedOutResponse);
-  TEST_ASSERT_EQUAL_size_t(idA.size(), parsed.credentialId.size());
-  TEST_ASSERT_EQUAL_INT(2, timedOutUi.calls);  // picker + one approval prompt
+  TEST_ASSERT_EQUAL_size_t(0, timedOutResponse.size());
+  TEST_ASSERT_EQUAL_INT(1, timedOutUi.calls);  // picker only
 
   // B-hold is a deliberate refusal, not a "pick the first one" shortcut. No
   // follow-up prompt may appear after the picker is rejected.
@@ -6229,6 +6163,7 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_rp_id_mismatch);
   RUN_TEST(test_getassertion_resident_by_rp);
   RUN_TEST(test_getassertion_multiple_accounts);
+  RUN_TEST(test_getassertion_picker_timeout_aborts);
   RUN_TEST(test_getassertion_no_credentials);
   RUN_TEST(test_getassertion_sign_count_increments);
   RUN_TEST(test_getassertion_legacy_counter_write_failure_denies);
@@ -6261,7 +6196,6 @@ int main(int, char **) {
   RUN_TEST(test_clientpin_change_pin);
   RUN_TEST(test_makecredential_uv_with_verified_token);
   RUN_TEST(test_getassertion_uv_with_verified_token);
-  RUN_TEST(test_getnextassertion_rejects_expired_uv);
   RUN_TEST(test_disconnect_cancel_clears_pending_private_keys);
   RUN_TEST(test_reset_denied_keeps_state);
   RUN_TEST(test_reset_only_inside_power_on_window);
