@@ -484,18 +484,16 @@ bool CredentialStore::eraseCredential(uint32_t slot) {
 }
 
 bool CredentialStore::eraseCredentials() {
-  uint32_t total = 0;
-  if (!count(total)) {
-    return false;
-  }
   bool ok = true;
-  for (uint32_t i = 0; i < total; ++i) {
-    ok = backend_.erase(recordKey(i).c_str()) && ok;
+  for (uint32_t i = 0; i < kMaxCredentials; ++i) {
+    const std::string key = recordKey(i);
+    // Erasing an absent key is reported as failure by both backends, so only
+    // present slots count toward the result.
+    if (backend_.exists(key.c_str())) {
+      ok = backend_.erase(key.c_str()) && ok;
+    }
   }
-  if (!ok) {
-    return false;
-  }
-  return writeCount(0);
+  return writeCount(0) && ok;
 }
 
 bool CredentialStore::updateSignCount(util::ByteSpan id, uint32_t signCount) {

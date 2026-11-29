@@ -1173,6 +1173,84 @@ void test_credentialstore_erase_all_preserves_pin_and_secret(void) {
   assertSameBytes(key, unwrapped);
 }
 
+// Seeds every slot with an opaque blob; eraseCredentials() never decrypts.
+static void seedAllCredentialSlots(storage::MemoryStorageBackend& backend) {
+  const util::Bytes blob{0x01, 0x02, 0x03};
+  for (uint32_t i = 0; i < storage::CredentialStore::kMaxCredentials; ++i) {
+    TEST_ASSERT_TRUE(
+        backend.write(("cred_" + std::to_string(i)).c_str(), spanOf(blob)));
+  }
+}
+
+static void assertAllCredentialSlotsErased(
+    const storage::MemoryStorageBackend& backend) {
+  for (uint32_t i = 0; i < storage::CredentialStore::kMaxCredentials; ++i) {
+    TEST_ASSERT_FALSE(backend.exists(("cred_" + std::to_string(i)).c_str()));
+  }
+}
+
+class CountFailureBackend : public storage::MemoryStorageBackend {
+ public:
+  bool failRead = false;
+  bool failWrite = false;
+
+  bool read(const char* key, util::Bytes& value) const override {
+    if (failRead && key != nullptr && std::string(key) == "cred_count") {
+      return false;
+    }
+    return storage::MemoryStorageBackend::read(key, value);
+  }
+
+  bool write(const char* key, util::ByteSpan value) override {
+    if (failWrite && key != nullptr && std::string(key) == "cred_count") {
+      return false;
+    }
+    return storage::MemoryStorageBackend::write(key, value);
+  }
+};
+
+void test_credentialstore_erase_all_clears_slots_with_corrupt_count(void) {
+  CountFailureBackend backend;
+  crypto::FakeCrypto fake;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+  seedAllCredentialSlots(backend);
+  const util::Bytes count{0x00, 0x00, 0x00, 0x01};
+  TEST_ASSERT_TRUE(backend.write("cred_count", spanOf(count)));
+
+  TEST_ASSERT_TRUE(store.eraseCredentials());
+  assertAllCredentialSlotsErased(backend);
+  util::Bytes storedCount;
+  TEST_ASSERT_TRUE(backend.read("cred_count", storedCount));
+  TEST_ASSERT_EQUAL_size_t(4, storedCount.size());
+  TEST_ASSERT_EQUAL_UINT8(0, storedCount[3]);
+}
+
+void test_credentialstore_erase_all_ignores_count_read_failure(void) {
+  CountFailureBackend backend;
+  crypto::FakeCrypto fake;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+  seedAllCredentialSlots(backend);
+  backend.failRead = true;
+
+  TEST_ASSERT_TRUE(store.eraseCredentials());
+  assertAllCredentialSlotsErased(backend);
+}
+
+void test_credentialstore_erase_all_reports_count_write_failure(void) {
+  CountFailureBackend backend;
+  crypto::FakeCrypto fake;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+  seedAllCredentialSlots(backend);
+  backend.failRead = true;
+  backend.failWrite = true;
+
+  TEST_ASSERT_FALSE(store.eraseCredentials());
+  assertAllCredentialSlotsErased(backend);
+}
+
 void test_credentialstore_list_skips_corrupt_record(void) {
   crypto::FakeCrypto fake;
   storage::MemoryStorageBackend backend;
@@ -5506,6 +5584,9 @@ int main(int, char **) {
   RUN_TEST(test_credentialstore_save_uses_next_free_slot);
   RUN_TEST(test_credentialstore_erase_one_survives_write_failure);
   RUN_TEST(test_credentialstore_erase_all_preserves_pin_and_secret);
+  RUN_TEST(test_credentialstore_erase_all_clears_slots_with_corrupt_count);
+  RUN_TEST(test_credentialstore_erase_all_ignores_count_read_failure);
+  RUN_TEST(test_credentialstore_erase_all_reports_count_write_failure);
   RUN_TEST(test_credentialstore_list_skips_corrupt_record);
   RUN_TEST(test_find_by_rp_id);
   RUN_TEST(test_pin_retry_lock);
