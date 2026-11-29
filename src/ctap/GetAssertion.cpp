@@ -108,7 +108,13 @@ ctap::Status Authenticator::getAssertion(
       candidate.privateKey = privateKey;
 
       storage::CredentialRecord record;
-      if (store_.loadByCredentialId(assertionSpanOf(id), record) &&
+      const storage::CredentialStore::RecordLookup lookup =
+          store_.lookupByCredentialId(assertionSpanOf(id), record);
+      if (lookup == storage::CredentialStore::RecordLookup::ReadFailed) {
+        clearPendingAssertions();
+        return ctap::Status::NOT_ALLOWED;
+      }
+      if (lookup == storage::CredentialStore::RecordLookup::Found &&
           record.rpId == request.rpId && record.privateKey.size() == 32) {
         candidate.privateKey = record.privateKey;
         candidate.userId = record.userId;

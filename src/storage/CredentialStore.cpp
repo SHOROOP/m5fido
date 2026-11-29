@@ -399,25 +399,37 @@ bool CredentialStore::save(const CredentialRecord& record) {
   return writeCount(total + 1);
 }
 
-bool CredentialStore::loadByCredentialId(util::ByteSpan id,
-                                         CredentialRecord& record) {
+CredentialStore::RecordLookup CredentialStore::lookupByCredentialId(
+    util::ByteSpan id, CredentialRecord& record) {
   if (!ensureSecret() || id.data == nullptr || id.size == 0) {
-    return false;
+    return RecordLookup::ReadFailed;
   }
   const util::Bytes target = util::toBytes(id);
   uint32_t total = 0;
   if (!count(total)) {
-    return false;
+    return RecordLookup::ReadFailed;
   }
   for (uint32_t i = 0; i < total; ++i) {
+    const std::string key = recordKey(i);
+    if (!backend_.exists(key.c_str())) {
+      continue;
+    }
     CredentialRecord candidate;
-    if (!readRecord(i, candidate) || candidate.credentialId != target) {
+    if (!readRecord(i, candidate)) {
+      return RecordLookup::ReadFailed;
+    }
+    if (candidate.credentialId != target) {
       continue;
     }
     record = candidate;
-    return true;
+    return RecordLookup::Found;
   }
-  return false;
+  return RecordLookup::NotFound;
+}
+
+bool CredentialStore::loadByCredentialId(util::ByteSpan id,
+                                         CredentialRecord& record) {
+  return lookupByCredentialId(id, record) == RecordLookup::Found;
 }
 
 bool CredentialStore::findByRpId(const std::string& rpId,

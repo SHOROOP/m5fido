@@ -62,6 +62,9 @@ class CredentialStore {
   bool unwrapCredentialId(util::ByteSpan id, util::Bytes& privateKey);
 
   bool save(const CredentialRecord& record);
+  enum class RecordLookup { Found, NotFound, ReadFailed };
+  RecordLookup lookupByCredentialId(util::ByteSpan id,
+                                    CredentialRecord& record);
   bool loadByCredentialId(util::ByteSpan id, CredentialRecord& record);
   bool findByRpId(const std::string& rpId,
                   std::vector<CredentialRecord>& records);

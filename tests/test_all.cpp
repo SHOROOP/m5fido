@@ -1011,6 +1011,18 @@ class MissingKeyReadFailureBackend : public storage::MemoryStorageBackend {
   }
 };
 
+class RecordReadFailureBackend : public MissingKeyReadFailureBackend {
+ public:
+  bool failCred0 = false;
+
+  bool read(const char* key, util::Bytes& value) const override {
+    if (failCred0 && key != nullptr && std::string(key) == "cred_0") {
+      return false;
+    }
+    return MissingKeyReadFailureBackend::read(key, value);
+  }
+};
+
 void test_store_failed_count_read_does_not_overwrite_credentials(void) {
   crypto::FakeCrypto fake;
   MissingKeyReadFailureBackend backend;
@@ -2095,6 +2107,28 @@ ctap::GetAssertionRequest baseGetAssertionRequest() {
   request.clientDataHash.assign(32, 0x5A);
   request.up = true;
   return request;
+}
+
+void test_getassertion_record_read_failure_does_not_use_legacy_counter(void) {
+  crypto::FakeCrypto crypto;
+  RecordReadFailureBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes key = patternedBytes(32, 31, 1);
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(key, id, "example.com", "alice")));
+
+  backend.failCred0 = true;
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(id);
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::NOT_ALLOWED),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_TRUE(response.empty());
 }
 
 // Native-only fault injection: the first ECDSA attempt fails after the UI has
@@ -6054,6 +6088,7 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_legacy_counter_write_failure_denies);
   RUN_TEST(test_getassertion_failed_legacy_counter_load_drops_pending);
   RUN_TEST(test_getassertion_failed_legacy_counter_read_denies);
+  RUN_TEST(test_getassertion_record_read_failure_does_not_use_legacy_counter);
   RUN_TEST(test_getassertion_failure_preserves_counter_and_pending);
   RUN_TEST(test_getassertion_user_selected_reflects_selection);
   RUN_TEST(test_store_init_refuses_missing_secret_with_existing_data);
