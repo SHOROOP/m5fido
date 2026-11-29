@@ -63,7 +63,7 @@ class MessageAssembler:
             # Initiating frame: 0x83 | 16-bit big-endian payload length | data.
             if len(frame) < 3:
                 raise ValueError("truncated initiating frame: %s" % frame.hex())
-            self.cmd = frame[0] & 0x7F
+            self.cmd = frame[0]
             self.expected = int.from_bytes(frame[1:3], "big")
             self.payload = bytearray(frame[3:])
             self.next_seq = 0
