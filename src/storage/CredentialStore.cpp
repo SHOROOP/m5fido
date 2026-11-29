@@ -489,13 +489,16 @@ bool CredentialStore::eraseCredential(uint32_t slot) {
       return false;
     }
   }
-  if (!backend_.erase(recordKey(last).c_str())) {
+  // shortcut: a count-write failure after the move leaves the old slot visible
+  // as a duplicate; upgrade with a staging slot only if atomic count+move is required.
+  if (!writeCount(last)) {
     return false;
   }
-  return writeCount(last);
+  return backend_.erase(recordKey(last).c_str());
 }
 
 bool CredentialStore::eraseCredentials() {
+  const bool countOk = writeCount(0);
   bool ok = true;
   for (uint32_t i = 0; i < kMaxCredentials; ++i) {
     const std::string key = recordKey(i);
@@ -505,7 +508,7 @@ bool CredentialStore::eraseCredentials() {
       ok = backend_.erase(key.c_str()) && ok;
     }
   }
-  return writeCount(0) && ok;
+  return countOk && ok;
 }
 
 bool CredentialStore::updateSignCount(util::ByteSpan id, uint32_t signCount) {

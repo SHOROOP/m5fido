@@ -1215,6 +1215,48 @@ void test_credentialstore_erase_one_survives_write_failure(void) {
   TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idC), loaded));
 }
 
+class EraseFailureBackend : public storage::MemoryStorageBackend {
+ public:
+  bool failCred2 = false;
+
+  bool erase(const char* key) override {
+    if (failCred2 && key != nullptr && std::string(key) == "cred_2") {
+      return false;
+    }
+    return storage::MemoryStorageBackend::erase(key);
+  }
+};
+
+void test_credentialstore_erase_one_failed_erase_hides_orphan(void) {
+  crypto::FakeCrypto fake;
+  EraseFailureBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes keyA = patternedBytes(32, 32, 1);
+  const util::Bytes keyB = patternedBytes(32, 32, 2);
+  const util::Bytes keyC = patternedBytes(32, 32, 3);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB));
+  const util::Bytes idC = store.makeCredentialId(spanOf(keyC));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyA, idA, "a.example", "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyB, idB, "b.example", "bob")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyC, idC, "c.example", "carol")));
+
+  backend.failCred2 = true;
+  TEST_ASSERT_FALSE(store.eraseCredential(1));
+
+  util::Bytes count;
+  TEST_ASSERT_TRUE(backend.read("cred_count", count));
+  TEST_ASSERT_EQUAL_UINT8(2, count[3]);
+  storage::CredentialRecord loaded;
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idA), loaded));
+  TEST_ASSERT_FALSE(store.loadByCredentialId(spanOf(idB), loaded));
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idC), loaded));
+  std::vector<storage::CredentialSummary> listed;
+  TEST_ASSERT_TRUE(store.listCredentials(listed));
+  TEST_ASSERT_EQUAL_size_t(2, listed.size());
+}
+
 void test_credentialstore_erase_all_preserves_pin_and_secret(void) {
   crypto::FakeCrypto fake;
   storage::MemoryStorageBackend backend;
@@ -6041,6 +6083,7 @@ int main(int, char **) {
   RUN_TEST(test_credentialstore_save_refuses_to_overwrite_orphan_slot);
   RUN_TEST(test_credentialstore_save_uses_next_free_slot);
   RUN_TEST(test_credentialstore_erase_one_survives_write_failure);
+  RUN_TEST(test_credentialstore_erase_one_failed_erase_hides_orphan);
   RUN_TEST(test_credentialstore_erase_all_preserves_pin_and_secret);
   RUN_TEST(test_credentialstore_erase_all_clears_slots_with_corrupt_count);
   RUN_TEST(test_credentialstore_erase_all_ignores_count_read_failure);
