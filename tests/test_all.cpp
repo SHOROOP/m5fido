@@ -4631,6 +4631,44 @@ void test_reset_denied_keeps_state(void) {
   TEST_ASSERT_EQUAL_size_t(16, token.size());
 }
 
+void test_reset_only_inside_power_on_window(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes pin = {0x31, 0x32, 0x33, 0x34};
+  TEST_ASSERT_TRUE(store.setPin(spanOf(pin)));
+  const util::Bytes key = patternedBytes(32, 27, 1);
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      key, store.makeCredentialId(spanOf(key)), "example.com", "alice")));
+
+  // The 10 s window has passed since power-on: no prompt, no state change.
+  ui::FakeUi lateUi;
+  ClockAuthenticator late(crypto, store, lateUi);
+  late.now = 20000;
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::NOT_ALLOWED),
+                        static_cast<int>(late.reset()));
+  TEST_ASSERT_EQUAL_INT(0, lateUi.calls);
+  TEST_ASSERT_EQUAL_UINT(0, lateUi.idleCalls);
+  TEST_ASSERT_TRUE(store.verifyPin(spanOf(pin)));
+  TEST_ASSERT_EQUAL_UINT8(8, store.pinRetries());
+  std::vector<storage::CredentialRecord> records;
+  TEST_ASSERT_TRUE(store.findByRpId("example.com", records));
+  TEST_ASSERT_EQUAL_size_t(1, records.size());
+
+  // A fresh power-on instance may still reset the same state.
+  ui::FakeUi earlyUi;
+  ClockAuthenticator early(crypto, store, earlyUi);
+  early.now = 0;
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::OK),
+                        static_cast<int>(early.reset()));
+  TEST_ASSERT_EQUAL_INT(1, earlyUi.calls);
+  TEST_ASSERT_FALSE(store.pinSet());
+  records.clear();
+  TEST_ASSERT_TRUE(store.findByRpId("example.com", records));
+  TEST_ASSERT_EQUAL_size_t(0, records.size());
+}
+
 void test_clientpin_protocol_omitted_defaults_to_1(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -5804,6 +5842,7 @@ int main(int, char **) {
   RUN_TEST(test_getnextassertion_rejects_expired_uv);
   RUN_TEST(test_disconnect_cancel_clears_pending_private_keys);
   RUN_TEST(test_reset_denied_keeps_state);
+  RUN_TEST(test_reset_only_inside_power_on_window);
   RUN_TEST(test_clientpin_protocol_omitted_defaults_to_1);
   RUN_TEST(test_getassertion_failed_reauth_clears_pending);
   RUN_TEST(test_ui_timeout_and_cancel);

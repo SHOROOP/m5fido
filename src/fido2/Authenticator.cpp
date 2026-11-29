@@ -11,6 +11,7 @@ namespace fido2 {
 namespace {
 
 constexpr uint32_t kPinUvTokenLifetimeMs = 10000;
+constexpr uint32_t kResetWindowMs = 10000;
 
 util::ByteSpan authSpanOf(const util::Bytes& bytes) {
   return util::ByteSpan(bytes.data(), bytes.size());
@@ -114,6 +115,11 @@ ctap::Status Authenticator::selection(util::Bytes& response) {
 }
 
 ctap::Status Authenticator::reset() {
+  // CTAP2 only allows factory reset shortly after power-on. Check before the
+  // prompt so a late request cannot even show the destructive confirmation.
+  if (static_cast<uint32_t>(nowMs() - bootMs_) > kResetWindowMs) {
+    return ctap::Status::NOT_ALLOWED;
+  }
   ui::IdleGuard restoreIdle(ui_);
   const ui::UiResult confirmation = ui_.confirmRegistration(
       "factory reset", "erase all credentials and PIN");
