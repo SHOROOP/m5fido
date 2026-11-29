@@ -13,6 +13,9 @@
 #include "../src/ble/FidoFraming.cpp"
 #include "../src/cbor/Cbor.cpp"
 #include "../src/crypto/Crypto.h"
+#include "../src/crypto/MbedTlsCrypto.cpp"
+#include <mbedtls/ecdsa.h>
+#include <mbedtls/ecp.h>
 #include "../src/storage/CredentialStore.cpp"
 #include "../tests/support/Fakes.h"
 #include "../src/ctap/ClientPin.cpp"
@@ -31,6 +34,14 @@
 #include "../src/ui/StatusFormat.h"
 #include "../src/ui/BootLogo.h"
 #include "../src/util/CancelFlag.h"
+
+// Stand-in for the ESP32 hardware RNG used by MbedTlsCrypto in native tests.
+extern "C" void esp_fill_random(void* buf, size_t len) {
+  auto* out = static_cast<unsigned char*>(buf);
+  for (size_t i = 0; i < len; ++i) {
+    out[i] = static_cast<unsigned char>((i * 37 + 11) & 0xFF);
+  }
+}
 
 namespace {
 
@@ -59,6 +70,41 @@ util::ByteSpan spanOf(const util::Bytes& bytes) {
 
 util::ByteSpan spanOf(const uint8_t* data, size_t size) {
   return util::ByteSpan{data, size};
+}
+
+uint8_t mbedHexNibble(char c) {
+  return static_cast<uint8_t>(c >= '0' && c <= '9' ? c - '0'
+                              : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                                                     : c - 'A' + 10);
+}
+
+util::Bytes mbedHex(const char* hex) {
+  util::Bytes bytes;
+  for (size_t i = 0; hex[i] != '\0' && hex[i + 1] != '\0'; i += 2) {
+    bytes.push_back(static_cast<uint8_t>((mbedHexNibble(hex[i]) << 4) |
+                                         mbedHexNibble(hex[i + 1])));
+  }
+  return bytes;
+}
+
+util::Bytes mbedDerInteger(const util::Bytes& value) {
+  util::Bytes der{0x02};
+  const bool pad = (value.front() & 0x80) != 0;
+  der.push_back(static_cast<uint8_t>(value.size() + (pad ? 1 : 0)));
+  if (pad) {
+    der.push_back(0x00);
+  }
+  der.insert(der.end(), value.begin(), value.end());
+  return der;
+}
+
+util::Bytes mbedDerSignature(const util::Bytes& r, const util::Bytes& s) {
+  const util::Bytes rDer = mbedDerInteger(r);
+  const util::Bytes sDer = mbedDerInteger(s);
+  util::Bytes der{0x30, static_cast<uint8_t>(rDer.size() + sDer.size())};
+  der.insert(der.end(), rDer.begin(), rDer.end());
+  der.insert(der.end(), sDer.begin(), sDer.end());
+  return der;
 }
 
 void assertEncoded(const util::Bytes& expected, util::ByteSpan actual) {
@@ -4277,6 +4323,150 @@ void test_crypto_fake_aes_cbc_hmac(void) {
   TEST_ASSERT_TRUE(mac != crypto.hmacSha256(spanOf(otherKey), spanOf(message)));
 }
 
+void test_mbedtls_sha256_hmac_known_answers(void) {
+  crypto::MbedTlsCrypto crypto;
+  const util::Bytes abc = {'a', 'b', 'c'};
+  assertSameBytes(
+      mbedHex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+      crypto.sha256(spanOf(abc)));
+
+  const util::Bytes key = {'J', 'e', 'f', 'e'};
+  const char* message = "what do ya want for nothing?";
+  assertSameBytes(
+      mbedHex("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"),
+      crypto.hmacSha256(
+          spanOf(key),
+          spanOf(reinterpret_cast<const uint8_t*>(message), std::strlen(message))));
+}
+
+void test_mbedtls_aes_cbc_gcm_known_answers(void) {
+  crypto::MbedTlsCrypto crypto;
+
+  // NIST AES-256-CBC KAT #7: zero key and zero IV (PIN/UV protocol 1 layout).
+  const util::Bytes zeroKey(32, 0);
+  const util::Bytes cbcPlain =
+      mbedHex("761c1fe41a18acf20d241650611d90f1");
+  const util::Bytes cbcExpected =
+      mbedHex("623a52fcea5d443e48d9181ab32c7421");
+  util::Bytes cbcCipher;
+  TEST_ASSERT_TRUE(crypto.aes256CbcEncrypt(spanOf(zeroKey), spanOf(cbcPlain),
+                                           cbcCipher));
+  assertSameBytes(cbcExpected, cbcCipher);
+  util::Bytes cbcDecrypted;
+  TEST_ASSERT_TRUE(crypto.aes256CbcDecrypt(spanOf(zeroKey), spanOf(cbcCipher),
+                                           cbcDecrypted));
+  assertSameBytes(cbcPlain, cbcDecrypted);
+
+  // NIST GCM AES-256 test case 5: 12-byte nonce with additional data.
+  const util::Bytes gcmKey = mbedHex(
+      "feffe9928665731c6d6a8f9467308308"
+      "feffe9928665731c6d6a8f9467308308");
+  const util::Bytes iv = mbedHex("cafebabefacedbaddecaf888");
+  const util::Bytes aad = mbedHex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
+  const util::Bytes plain = mbedHex(
+      "d9313225f88406e5a55909c5aff5269a"
+      "86a7a9531534f7da2e4c303d8a318a72"
+      "1c3c0c95956809532fcf0e2449a6b525"
+      "b16aedf5aa0de657ba637b39");
+  const util::Bytes expectedCipher = mbedHex(
+      "522dc1f099567d07f47f37a32a84427d"
+      "643a8cdcbfe5c0c97598a2bd2555d1aa"
+      "8cb08e48590dbb3da7b08b1056828838"
+      "c5f61e6393ba7a0abcc9f662");
+  const util::Bytes expectedTag =
+      mbedHex("76fc6ece0f4e1768cddf8853bb2d551b");
+
+  const util::Bytes sealed =
+      crypto.aesGcmEncrypt(spanOf(gcmKey), spanOf(iv), spanOf(aad), spanOf(plain));
+  TEST_ASSERT_EQUAL_size_t(expectedCipher.size() + expectedTag.size(),
+                           sealed.size());
+  assertEncoded(expectedCipher, util::ByteSpan(sealed.data(), expectedCipher.size()));
+  assertEncoded(expectedTag, util::ByteSpan(sealed.data() + expectedCipher.size(),
+                                            expectedTag.size()));
+
+  util::Bytes opened;
+  TEST_ASSERT_TRUE(crypto.aesGcmDecrypt(spanOf(gcmKey), spanOf(iv), spanOf(aad),
+                                        spanOf(sealed), opened));
+  assertSameBytes(plain, opened);
+
+  util::Bytes tampered = sealed;
+  tampered.back() ^= 0x01;
+  TEST_ASSERT_FALSE(crypto.aesGcmDecrypt(spanOf(gcmKey), spanOf(iv), spanOf(aad),
+                                         spanOf(tampered), opened));
+  TEST_ASSERT_EQUAL_size_t(0, opened.size());
+}
+
+void test_mbedtls_ecdsa_ecdh_known_answers(void) {
+  crypto::MbedTlsCrypto crypto;
+
+  // RFC 4754 P-256 vector: fixed r/s over SHA-256("abc").
+  const util::Bytes x = mbedHex(
+      "2442a5cc0ecd015fa3ca31dc8e2bbc70"
+      "bf42d60cbca20085e0822cb04235e970");
+  const util::Bytes y = mbedHex(
+      "6fc98bd7e50211a4a27102fa3549df79"
+      "ebcb4bf246b80945cddfe7d509bbfd7d");
+  util::Bytes pub{0x04};
+  pub.insert(pub.end(), x.begin(), x.end());
+  pub.insert(pub.end(), y.begin(), y.end());
+  const util::Bytes signature = mbedDerSignature(
+      mbedHex("cb28e0999b9c7715fd0a80d8e47a77079716cbbf917dd72e97566ea1c066957c"),
+      mbedHex("86fa3bb4e26cad5bf90b7f81899256ce7594bb1ea0c89212748bff3b3d5b0315"));
+  util::Bytes hash =
+      mbedHex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+  mbedtls_ecdsa_context ctx;
+  mbedtls_ecdsa_init(&ctx);
+  TEST_ASSERT_EQUAL_INT(0, mbedtls_ecp_group_load(&ctx.grp,
+                                                  MBEDTLS_ECP_DP_SECP256R1));
+  TEST_ASSERT_EQUAL_INT(
+      0, mbedtls_ecp_point_read_binary(&ctx.grp, &ctx.Q, pub.data(), pub.size()));
+  TEST_ASSERT_EQUAL_INT(0, mbedtls_ecdsa_read_signature(
+                               &ctx, hash.data(), hash.size(), signature.data(),
+                               signature.size()));
+  hash.back() ^= 0x01;
+  TEST_ASSERT_TRUE(mbedtls_ecdsa_read_signature(
+                       &ctx, hash.data(), hash.size(), signature.data(),
+                       signature.size()) != 0);
+  mbedtls_ecdsa_free(&ctx);
+
+  // RFC 5903 P-256 ECDH vector: x coordinate of dA * Qb.
+  const util::Bytes privA = mbedHex(
+      "c88f01f510d9ac3f70a292daa2316de5"
+      "44e9aab8afe84049c62a9c57862d1433");
+  util::Bytes pubB{0x04};
+  const util::Bytes xB = mbedHex(
+      "d12dfb5289c8d4f81208b70270398c34"
+      "2296970a0bccb74c736fc7554494bf63");
+  const util::Bytes yB = mbedHex(
+      "56fbf3ca366cc23e8157854c13c58d6a"
+      "ac23f046ada30f8353e74f33039872ab");
+  pubB.insert(pubB.end(), xB.begin(), xB.end());
+  pubB.insert(pubB.end(), yB.begin(), yB.end());
+  util::Bytes shared;
+  TEST_ASSERT_TRUE(crypto.ecdhP256(spanOf(privA), spanOf(pubB), shared));
+  assertSameBytes(
+      mbedHex("d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de"),
+      shared);
+}
+
+void test_mbedtls_platform_key_is_fresh(void) {
+  crypto::MbedTlsCrypto crypto;
+  util::Bytes firstPriv;
+  util::Bytes firstPub;
+  util::Bytes secondPriv;
+  util::Bytes secondPub;
+  TEST_ASSERT_TRUE(crypto.p256KeyPair(firstPriv, firstPub));
+  TEST_ASSERT_TRUE(crypto.p256KeyPair(secondPriv, secondPub));
+  TEST_ASSERT_EQUAL_size_t(32, firstPriv.size());
+  TEST_ASSERT_EQUAL_size_t(65, firstPub.size());
+  for (uint8_t byte : firstPriv) {
+    TEST_ASSERT_TRUE(byte != 0);
+  }
+  TEST_ASSERT_TRUE(firstPriv != secondPriv);
+  TEST_ASSERT_TRUE(firstPub != secondPub);
+}
+
 void test_clientpin_setpin_policy_and_protocol(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -5835,6 +6025,10 @@ int main(int, char **) {
   RUN_TEST(test_clientpin_not_set);
   RUN_TEST(test_reset_clears_keys_and_pin);
   RUN_TEST(test_crypto_fake_aes_cbc_hmac);
+  RUN_TEST(test_mbedtls_sha256_hmac_known_answers);
+  RUN_TEST(test_mbedtls_aes_cbc_gcm_known_answers);
+  RUN_TEST(test_mbedtls_ecdsa_ecdh_known_answers);
+  RUN_TEST(test_mbedtls_platform_key_is_fresh);
   RUN_TEST(test_clientpin_setpin_policy_and_protocol);
   RUN_TEST(test_clientpin_change_pin);
   RUN_TEST(test_makecredential_uv_with_verified_token);
