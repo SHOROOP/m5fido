@@ -981,6 +981,71 @@ void test_store_failed_count_read_does_not_overwrite_credentials(void) {
   TEST_ASSERT_EQUAL_STRING("alice", loaded.userName.c_str());
 }
 
+// Reports a fixed cred_count value while recording every credential-slot
+// access, so an impossible count can be checked without a 4-billion-slot loop.
+class FixedCountBackend : public storage::MemoryStorageBackend {
+ public:
+  explicit FixedCountBackend(const util::Bytes& countRaw) : countRaw_(countRaw) {}
+
+  bool exists(const char* key) const override {
+    return std::string(key) == "cred_count" ||
+           storage::MemoryStorageBackend::exists(key);
+  }
+
+  bool read(const char* key, util::Bytes& value) const override {
+    const std::string name(key);
+    if (name == "cred_count") {
+      value = countRaw_;
+      return true;
+    }
+    if (name.rfind("cred_", 0) == 0) {
+      ++slotReads;
+    }
+    return storage::MemoryStorageBackend::read(key, value);
+  }
+
+  bool write(const char* key, util::ByteSpan value) override {
+    if (std::string(key).rfind("cred_", 0) == 0) {
+      ++slotWrites;
+    }
+    return storage::MemoryStorageBackend::write(key, value);
+  }
+
+  mutable size_t slotReads = 0;
+  size_t slotWrites = 0;
+
+ private:
+  util::Bytes countRaw_;
+};
+
+void test_credentialstore_rejects_oversized_count_without_touching_slots(void) {
+  FixedCountBackend backend(util::Bytes{0x00, 0x00, 0x00, 0x1A});  // 26 > 25.
+  TEST_ASSERT_TRUE(backend.write("dev_secret",
+                                 spanOf(patternedBytes(32, 31, 1))));
+  crypto::FakeCrypto fake;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  std::vector<storage::CredentialRecord> records;
+  TEST_ASSERT_FALSE(store.findByRpId("example.com", records));
+  TEST_ASSERT_EQUAL_size_t(0, records.size());
+  TEST_ASSERT_EQUAL_size_t(0, backend.slotReads);
+  TEST_ASSERT_EQUAL_size_t(0, backend.slotWrites);
+}
+
+void test_credentialstore_rejects_short_count_value(void) {
+  FixedCountBackend backend(util::Bytes{0x00, 0x1A});
+  TEST_ASSERT_TRUE(backend.write("dev_secret",
+                                 spanOf(patternedBytes(32, 31, 2))));
+  crypto::FakeCrypto fake;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  std::vector<storage::CredentialRecord> records;
+  TEST_ASSERT_FALSE(store.findByRpId("example.com", records));
+  TEST_ASSERT_EQUAL_size_t(0, backend.slotReads);
+}
+
 class CredentialWriteFailureBackend : public storage::MemoryStorageBackend {
  public:
   bool rejectCred1 = false;
@@ -5368,6 +5433,8 @@ int main(int, char **) {
   RUN_TEST(test_save_load_resident);
   RUN_TEST(test_credentialstore_list_and_erase_compacts);
   RUN_TEST(test_store_failed_count_read_does_not_overwrite_credentials);
+  RUN_TEST(test_credentialstore_rejects_oversized_count_without_touching_slots);
+  RUN_TEST(test_credentialstore_rejects_short_count_value);
   RUN_TEST(test_credentialstore_erase_one_survives_write_failure);
   RUN_TEST(test_credentialstore_erase_all_preserves_pin_and_secret);
   RUN_TEST(test_credentialstore_list_skips_corrupt_record);

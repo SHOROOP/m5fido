@@ -323,10 +323,11 @@ bool CredentialStore::count(uint32_t& value) const {
     value = 0;
     return true;
   }
-  if (!backend_.read(kCountKey, raw)) {
+  if (!backend_.read(kCountKey, raw) ||
+      !bytesToU32(spanOf(raw), value)) {
     return false;
   }
-  return bytesToU32(spanOf(raw), value);
+  return value <= kMaxCredentials;
 }
 
 bool CredentialStore::writeCount(uint32_t value) {
