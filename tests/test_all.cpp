@@ -3358,8 +3358,8 @@ void test_getassertion_multiple_accounts(void) {
       static_cast<int>(ctap::Status::OK),
       static_cast<int>(authenticator.getAssertion(request, first)));
   TEST_ASSERT_EQUAL_size_t(2, ui.shownNames.size());
-  TEST_ASSERT_EQUAL_STRING("alice", ui.shownNames[0].c_str());
-  TEST_ASSERT_EQUAL_STRING("bob", ui.shownNames[1].c_str());
+  TEST_ASSERT_EQUAL_STRING("alice Display", ui.shownNames[0].c_str());
+  TEST_ASSERT_EQUAL_STRING("bob Display", ui.shownNames[1].c_str());
   TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
                         static_cast<int>(ui.lastPrompt));
   TEST_ASSERT_EQUAL_INT(2, ui.calls);  // picker + one approval
@@ -3416,6 +3416,42 @@ void test_getassertion_picker_timeout_aborts(void) {
       static_cast<int>(unknown.getAssertion(request, unknownResponse)));
   TEST_ASSERT_EQUAL_size_t(0, unknownResponse.size());
   TEST_ASSERT_EQUAL_INT(1, unknownUi.calls);
+}
+
+void test_account_picker_labels_distinguish_same_name(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes keyA = patternedBytes(32, 2, 21);
+  const util::Bytes keyB = patternedBytes(32, 2, 22);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA), spanOf(rpHash));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB), spanOf(rpHash));
+  storage::CredentialRecord alice =
+      sampleCredential(keyA, idA, "example.com", "alice");
+  storage::CredentialRecord bob =
+      sampleCredential(keyB, idB, "example.com", "alice");
+  alice.userDisplayName = "Alice";
+  bob.userDisplayName = "Alice";
+  alice.userId = util::Bytes{0x12, 0x34};
+  bob.userId = util::Bytes{0xAB, 0xCD};
+  TEST_ASSERT_TRUE(store.save(alice));
+  TEST_ASSERT_TRUE(store.save(bob));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  const ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::OK),
+                        static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_EQUAL_size_t(2, ui.shownNames.size());
+  TEST_ASSERT_TRUE(ui.shownNames[0] != ui.shownNames[1]);
+  TEST_ASSERT_EQUAL_INT(0, ui.shownNames[0].compare(0, 7, "Alice #"));
+  TEST_ASSERT_EQUAL_INT(0, ui.shownNames[1].compare(0, 7, "Alice #"));
+  TEST_ASSERT_EQUAL_size_t(11, ui.shownNames[0].size());
+  TEST_ASSERT_EQUAL_size_t(11, ui.shownNames[1].size());
+  TEST_ASSERT_TRUE(ui.shownNames[0].substr(7) != ui.shownNames[1].substr(7));
 }
 
 void test_getassertion_no_credentials(void) {
@@ -6164,6 +6200,7 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_resident_by_rp);
   RUN_TEST(test_getassertion_multiple_accounts);
   RUN_TEST(test_getassertion_picker_timeout_aborts);
+  RUN_TEST(test_account_picker_labels_distinguish_same_name);
   RUN_TEST(test_getassertion_no_credentials);
   RUN_TEST(test_getassertion_sign_count_increments);
   RUN_TEST(test_getassertion_legacy_counter_write_failure_denies);

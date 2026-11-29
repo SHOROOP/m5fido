@@ -25,6 +25,17 @@ util::ByteSpan assertionSpanOf(const util::Bytes& bytes) {
   return util::ByteSpan(bytes.data(), bytes.size());
 }
 
+// Two lowercase hex bytes, enough to tell same-named accounts apart on screen.
+std::string userIdSuffix(const util::Bytes& userId) {
+  static const char kHex[] = "0123456789abcdef";
+  std::string suffix;
+  for (size_t i = 0; i < userId.size() && i < 2; ++i) {
+    suffix.push_back(kHex[(userId[i] >> 4) & 0x0F]);
+    suffix.push_back(kHex[userId[i] & 0x0F]);
+  }
+  return suffix;
+}
+
 util::ByteSpan assertionSpanOf(const std::string& text) {
   return util::ByteSpan(reinterpret_cast<const uint8_t*>(text.data()),
                         text.size());
@@ -172,9 +183,25 @@ ctap::Status Authenticator::getAssertion(
   if (total > 1) {
     std::vector<std::string> names;
     for (size_t i = 0; i < total; ++i) {
-      names.push_back(pendingAssertions_[i].userName.empty()
-                          ? std::string("user")
-                          : pendingAssertions_[i].userName);
+      const PendingAssertion& candidate = pendingAssertions_[i];
+      const std::string& label = !candidate.userDisplayName.empty()
+                                     ? candidate.userDisplayName
+                                     : candidate.userName;
+      names.push_back(label.empty() ? std::string("user") : label);
+    }
+    bool collision = false;
+    for (size_t i = 0; i < total && !collision; ++i) {
+      for (size_t j = 0; j < i; ++j) {
+        if (names[i] == names[j]) {
+          collision = true;
+          break;
+        }
+      }
+    }
+    if (collision) {
+      for (size_t i = 0; i < total; ++i) {
+        names[i] += " #" + userIdSuffix(pendingAssertions_[i].userId);
+      }
     }
     const int selection = ui_.selectAccount(names);
     if (selection < 0) {
