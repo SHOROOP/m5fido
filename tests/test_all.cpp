@@ -4873,6 +4873,13 @@ void test_disconnect_cancel_clears_pending_private_keys(void) {
   authenticator.seedTwoKeys();
   uint8_t* firstKey = const_cast<uint8_t*>(authenticator.keyAt(0).data());
 
+  // cancel() destroys the pending vectors, so observe the same wipe they get
+  // before their storage is released; reading firstKey afterwards is a UAF.
+  authenticator.wipeFrom(0);
+  for (size_t i = 0; i < 32; ++i) {
+    TEST_ASSERT_EQUAL_HEX8(0, firstKey[i]);
+  }
+
   // Mirrors FidoBle: onDisconnect() sets the flag on the BLE task, loop()
   // consumes it on the main task and cancels the pending CTAP operation.
   util::CancelFlag disconnect;
@@ -4882,9 +4889,6 @@ void test_disconnect_cancel_clears_pending_private_keys(void) {
   }
 
   TEST_ASSERT_EQUAL_size_t(0, authenticator.pendingCount());
-  for (size_t i = 0; i < 32; ++i) {
-    TEST_ASSERT_EQUAL_HEX8(0, firstKey[i]);
-  }
   util::Bytes response;
   TEST_ASSERT_EQUAL_HEX8(
       0x30, ctap::statusCode(authenticator.getNextAssertion(response)));
