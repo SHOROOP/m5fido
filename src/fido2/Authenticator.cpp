@@ -45,6 +45,15 @@ bool Authenticator::pinUvTokenValid() const {
              kPinUvTokenLifetimeMs;
 }
 
+ctap::Status Authenticator::ensureFreshPinUvToken(bool verified) {
+  if (verified && !pinUvTokenValid()) {
+    util::secureClear(pinUvAuthToken_);
+    pinUvVerified_ = false;
+    return ctap::Status::PIN_AUTH_INVALID;
+  }
+  return ctap::Status::OK;
+}
+
 bool Authenticator::verifyPinUvAuthParam(util::ByteSpan param,
                                          util::ByteSpan clientDataHash) {
   // PIN/UV auth protocol 1 authenticates the client data hash with the token

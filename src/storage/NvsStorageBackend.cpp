@@ -40,6 +40,12 @@ bool NvsStorageBackend::begin() {
   return prefs_.begin(kNamespace, false);
 }
 
+bool NvsStorageBackend::exists(const char* key) const {
+  char alias[16];
+  const char* nvsKey = nvsKeyFor(key, alias, sizeof(alias));
+  return nvsKey != nullptr && prefs_.isKey(nvsKey);
+}
+
 bool NvsStorageBackend::read(const char* key, util::Bytes& value) const {
   char alias[16];
   const char* nvsKey = nvsKeyFor(key, alias, sizeof(alias));

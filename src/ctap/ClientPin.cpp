@@ -244,6 +244,8 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
           pub.size() != 65 || pub[0] != 0x04) {
         return ctap::Status::INVALID_PARAMETER;
       }
+      util::secureClear(keyAgreementPriv_);
+      keyAgreementPub_.clear();
       keyAgreementPriv_ = priv;
       keyAgreementPub_ = pub;
 
@@ -296,6 +298,22 @@ ctap::Status Authenticator::clientPin(const ctap::ClientPinRequest& request,
     if (store_.pinBlocked()) {
       return ctap::Status::PIN_BLOCKED;
     }
+  }
+
+  // PIN management changes the security state: require an on-device A press
+  // even when the BLE peer is already bonded.
+  ui::IdleGuard restoreIdle(ui_);
+  const char* action = request.subCommand == 0x03
+                           ? "Set PIN"
+                           : (request.subCommand == 0x04 ? "Change PIN"
+                                                         : "Get PIN token");
+  const ui::UiResult confirmation =
+      ui_.confirmRegistration(action, "confirm with A");
+  if (confirmation == ui::UiResult::Timeout) {
+    return ctap::Status::USER_ACTION_TIMEOUT;
+  }
+  if (confirmation != ui::UiResult::Approved) {
+    return ctap::Status::OPERATION_DENIED;
   }
 
   util::Bytes shared;

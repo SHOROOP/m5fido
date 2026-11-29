@@ -40,6 +40,7 @@ constexpr uint16_t kRequestedMtu = 517;      // 514-byte ATT payload, > 512.
 struct Request {
   uint8_t cmd;
   util::Bytes payload;
+  bool cancel = false;
 };
 
 FidoBle* g_activeInstance = nullptr;
@@ -111,10 +112,12 @@ struct FidoBle::Impl {
     // prompt starts. A cancel that arrives after this write sets it again.
     if (request.cmd == CMD_CANCEL) {
       hostCancel.request();
+      request.cancel = true;
     } else if (request.cmd == CMD_MSG) {
       if (ctap::isCancelRequest(util::ByteSpan(request.payload.data(),
                                                request.payload.size()))) {
         hostCancel.request();
+        request.cancel = true;
       } else {
         hostCancel.clear();
       }
@@ -327,8 +330,9 @@ void FidoBle::loop() {
     const Request request = std::move(pending.front());
     pending.pop();
 
-    if (request.cmd == CMD_CANCEL) {
-      // No reply on the status characteristic.
+    if (request.cmd == CMD_CANCEL || request.cancel) {
+      // No reply on the status characteristic: a cancel closes the pending
+      // prompt via the atomic flag and must not produce a second success.
       impl_->auth.cancel();
       continue;
     }
@@ -346,8 +350,9 @@ void FidoBle::loop() {
       std::lock_guard<std::mutex> lock(impl_->stateMutex);
       impl_->keepaliveActive = true;
     }
-    // The UI emits framed KEEPALIVEs while a user-presence prompt is pending;
-    // the host uses them to extend its waiting window past 10 seconds.
+    // PROCESSING goes first so the host sees an in-progress operation before
+    // the UI's up-needed KEEPALIVEs; both extend its waiting window.
+    sendKeepalive(fido_ble::kKeepaliveProcessing);
 
     util::Bytes response;
     const ctap::Status status = ctap::dispatch(

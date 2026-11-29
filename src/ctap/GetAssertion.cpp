@@ -237,6 +237,11 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
       status = ctap::Status::OPERATION_DENIED;
       break;
     }
+    const ctap::Status tokenStatus = ensureFreshPinUvToken(pinUvVerified_);
+    if (tokenStatus != ctap::Status::OK) {
+      status = tokenStatus;
+      break;
+    }
 
     const uint32_t nextCount = candidate.signCount == 0xFFFFFFFFu
                                    ? candidate.signCount

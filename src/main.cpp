@@ -241,7 +241,7 @@ void loop() {
 #ifndef FIDO_SELFTEST
   if (bleStarted) {
     ble.loop();
-    m5Ui.poll();
   }
+  m5Ui.poll();
 #endif
 }

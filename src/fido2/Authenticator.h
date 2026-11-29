@@ -56,6 +56,8 @@ class Authenticator {
     clearPendingAssertions();
     util::secureClear(pinUvAuthToken_);
     pinUvVerified_ = false;
+    util::secureClear(keyAgreementPriv_);
+    keyAgreementPub_.clear();
     // Non-resident sign counters deliberately survive cancel(): only a device
     // reset/restart may discard them.
   }
@@ -90,6 +92,8 @@ class Authenticator {
   bool verifyPinUvAuthParam(util::ByteSpan param, util::ByteSpan clientDataHash);
   // PIN/UV token younger than 10 s (wrap-safe) and still present.
   bool pinUvTokenValid() const;
+  // A button prompt can outlast the token; re-check before asserting UV.
+  ctap::Status ensureFreshPinUvToken(bool verified);
   // Shared gate used by makeCredential and getAssertion. It ignores the token
   // while no PIN exists, so an unverified UV request stays honest, and sets
   // `verified` only after a valid 16-byte HMAC from an issued token.

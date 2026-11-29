@@ -114,6 +114,11 @@ ctap::Status Authenticator::makeCredential(
     return ctap::Status::OPERATION_DENIED;
   }
 
+  const ctap::Status tokenStatus = ensureFreshPinUvToken(uvVerified);
+  if (tokenStatus != ctap::Status::OK) {
+    return tokenStatus;
+  }
+
   util::Bytes privateKey;
   util::SecureClearGuard clearPrivateKey(privateKey);
   util::Bytes publicKey;

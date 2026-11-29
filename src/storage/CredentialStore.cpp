@@ -213,8 +213,14 @@ bool CredentialStore::init() {
   const char* stateKeys[] = {kPinStateKey, kPinStateMirrorKey};
   for (size_t i = 0; i < 2; ++i) {
     util::Bytes state;
-    if (!backend_.read(stateKeys[i], state) || state.size() < 2) {
+    if (!backend_.exists(stateKeys[i])) {
       continue;
+    }
+    if (!backend_.read(stateKeys[i], state) || state.size() < 2) {
+      // A present but truncated/unreadable copy must not fall back to the
+      // permissive defaults; lock rather than revive a blocked device.
+      lockPinOnPersistenceFailure();
+      break;
     }
     const uint8_t retries =
         state[0] > kInitialPinRetries ? kInitialPinRetries : state[0];
@@ -313,9 +319,12 @@ bool CredentialStore::unwrapCredentialId(util::ByteSpan id,
 
 bool CredentialStore::count(uint32_t& value) const {
   util::Bytes raw;
-  if (!backend_.read(kCountKey, raw)) {
+  if (!backend_.exists(kCountKey)) {
     value = 0;
     return true;
+  }
+  if (!backend_.read(kCountKey, raw)) {
+    return false;
   }
   return bytesToU32(spanOf(raw), value);
 }
@@ -457,29 +466,19 @@ bool CredentialStore::eraseCredential(uint32_t slot) {
     return false;
   }
 
-  std::vector<CredentialRecord> survivors;
-  survivors.reserve(total - 1);
-  for (uint32_t i = 0; i < total; ++i) {
-    if (i == slot) {
-      continue;
-    }
-    CredentialRecord candidate;
-    if (readRecord(i, candidate)) {
-      survivors.push_back(candidate);
+  // Move the last record into the freed slot before erasing anything: a failed
+  // write must leave every record intact and the old count untouched.
+  const uint32_t last = total - 1;
+  if (slot != last) {
+    CredentialRecord moved;
+    if (!readRecord(last, moved) || !writeRecord(slot, moved)) {
+      return false;
     }
   }
-
-  bool ok = true;
-  for (uint32_t i = 0; i < total; ++i) {
-    ok = backend_.erase(recordKey(i).c_str()) && ok;
-  }
-  for (size_t i = 0; i < survivors.size(); ++i) {
-    ok = writeRecord(static_cast<uint32_t>(i), survivors[i]) && ok;
-  }
-  if (!ok) {
+  if (!backend_.erase(recordKey(last).c_str())) {
     return false;
   }
-  return writeCount(static_cast<uint32_t>(survivors.size()));
+  return writeCount(last);
 }
 
 bool CredentialStore::eraseCredentials() {
@@ -535,9 +534,12 @@ bool CredentialStore::loadLegacySignCount(util::ByteSpan id,
   }
   util::Bytes raw;
   const std::string key = legacyCounterKey(id);
-  if (!backend_.read(key.c_str(), raw)) {
+  if (!backend_.exists(key.c_str())) {
     signCount = 0;
     return true;
+  }
+  if (!backend_.read(key.c_str(), raw)) {
+    return false;
   }
   return bytesToU32(spanOf(raw), signCount);
 }
@@ -653,6 +655,7 @@ bool CredentialStore::verifyPinHash(util::ByteSpan suppliedHash, bool prefix) {
 
   const util::ByteSpan aad(kPinAad, sizeof(kPinAad));
   util::Bytes storedHash;
+  util::SecureClearGuard clearStored(storedHash);
   if (!crypto_.aesGcmDecrypt(spanOf(deviceSecret_), spanOf(iv), aad,
                              spanOf(sealed), storedHash) ||
       storedHash.size() != 32) {

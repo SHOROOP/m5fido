@@ -55,6 +55,9 @@ enum class Command : uint8_t {
 constexpr size_t kClientDataHashSize = 32;
 constexpr size_t kMaxCredentialIdLength = 128;
 constexpr size_t kMaxCredentialCountInList = 8;
+constexpr size_t kMaxUserIdLength = 64;
+constexpr size_t kMaxUserNameLength = 128;
+constexpr size_t kMaxUserDisplayNameLength = 128;
 
 // authenticatorMakeCredential parameters (outer key 0x02), CTAP 2.0:
 //   0x01 clientDataHash      : byte string, exactly 32 bytes (required)

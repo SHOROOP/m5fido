@@ -197,6 +197,16 @@ Status parseUser(Reader& reader, MakeCredentialRequest& request) {
     if (status != Status::OK) {
       return status;
     }
+    if (key == "id" && request.userId.size() > kMaxUserIdLength) {
+      return Status::INVALID_PARAMETER;
+    }
+    if (key == "name" && request.userName.size() > kMaxUserNameLength) {
+      return Status::INVALID_PARAMETER;
+    }
+    if (key == "displayName" &&
+        request.userDisplayName.size() > kMaxUserDisplayNameLength) {
+      return Status::INVALID_PARAMETER;
+    }
   }
   return Status::OK;
 }
@@ -255,7 +265,7 @@ Status parseCredentialList(Reader& reader, std::vector<util::Bytes>& list) {
   if (!enterArray(reader, count)) {
     return Status::INVALID_CBOR;
   }
-  if (count > kMaxListItems) {
+  if (count > kMaxCredentialCountInList) {
     return Status::INVALID_PARAMETER;
   }
   for (size_t i = 0; i < count; ++i) {
@@ -274,6 +284,9 @@ Status parseCredentialList(Reader& reader, std::vector<util::Bytes>& list) {
         const Status status = readBytesValue(reader, id);
         if (status != Status::OK) {
           return status;
+        }
+        if (id.size() > kMaxCredentialIdLength) {
+          return Status::INVALID_PARAMETER;
         }
         list.push_back(id);
         foundId = true;
@@ -658,13 +671,14 @@ bool normalizeCommandPrefix(util::ByteSpan request, util::Bytes& normalized) {
 }  // namespace
 
 bool isCancelRequest(util::ByteSpan request) {
-  const uint8_t cancel = static_cast<uint8_t>(Command::Cancel);
-  if (request.size >= 2 && request.data[0] == cancel &&
-      (request.data[1] & 0xE0) == 0xA0) {
-    return true;
+  util::Bytes normalized;
+  if (normalizeCommandPrefix(request, normalized)) {
+    request = util::ByteSpan(normalized.data(), normalized.size());
   }
-  return request.size >= 3 && request.data[0] == 0xA2 &&
-         request.data[1] == 0x01 && request.data[2] == cancel;
+  Command command = static_cast<Command>(0);
+  bool haveCommand = false;
+  return findCommand(request, command, haveCommand) == Status::OK &&
+         haveCommand && command == Command::Cancel;
 }
 
 Status dispatch(util::ByteSpan request, util::Bytes& response,

@@ -13,6 +13,7 @@
 // dispatch out of the UI: it supplies KEEPALIVE transport and the host-cancel
 // signal that closes a blocking prompt.
 #include "../ble/FidoBle.h"
+#include "../ble/FidoFraming.h"
 
 namespace {
 
@@ -176,6 +177,9 @@ void M5Ui::begin(settings::SettingsStore& settings,
 }
 
 void M5Ui::poll() {
+  if (powerOffRequested()) {
+    powerOff();
+  }
   const uint32_t now = millis();
   // Keep sampling the bar even in idle: after a response the host can drop the
   // BLE link later than the IdleGuard redraw, and no CTAP keepalive is running.
@@ -345,7 +349,7 @@ void M5Ui::drawMenu(const settings::MenuView& view) {
 void M5Ui::sendUpNeeded() const {
   fido_ble::FidoBle* ble = fido_ble::activeInstance();
   if (ble != nullptr) {
-    ble->sendKeepalive(0x02);
+    ble->sendKeepalive(fido_ble::kKeepaliveUpNeeded);
   }
 }
 

@@ -105,6 +105,7 @@ class CountingAuthenticator : public fido2::Authenticator {
                         ui::Ui& ui)
       : fido2::Authenticator(crypto, store, ui),
         makeCredentialCalls(0),
+        getAssertionCalls(0),
         clientPinCalls(0) {}
 
   ctap::Status makeCredential(const ctap::MakeCredentialRequest& request,
@@ -114,12 +115,19 @@ class CountingAuthenticator : public fido2::Authenticator {
     return ctap::Status::OK;
   }
 
+  ctap::Status getAssertion(const ctap::GetAssertionRequest&,
+                            util::Bytes&) override {
+    ++getAssertionCalls;
+    return ctap::Status::OK;
+  }
+
   ctap::Status clientPin(const ctap::ClientPinRequest&, util::Bytes&) override {
     ++clientPinCalls;
     return ctap::Status::OK;
   }
 
   int makeCredentialCalls;
+  int getAssertionCalls;
   int clientPinCalls;
   std::vector<int64_t> algorithms;
 };
@@ -555,8 +563,15 @@ void test_keepalive_is_framed_as_ctap_ble_message(void) {
   // Windows rejected the old raw `82 02` notification as a malformed first
   // packet. KEEPALIVE is a CTAP BLE command and must use the normal 3-byte
   // initiating-frame header: 0x82 | length 0x0001 | status 0x02.
-  const util::Bytes expected = {0x82, 0x00, 0x01, 0x02};
-  assertSameBytes(expected, fido_ble::frameKeepalive(0x02, 20));
+  const util::Bytes expected = {0x82, 0x00, 0x01, fido_ble::kKeepaliveUpNeeded};
+  assertSameBytes(expected,
+                  fido_ble::frameKeepalive(fido_ble::kKeepaliveUpNeeded, 20));
+}
+
+void test_keepalive_processing_is_framed(void) {
+  const util::Bytes expected = {0x82, 0x00, 0x01, fido_ble::kKeepaliveProcessing};
+  assertSameBytes(expected,
+                  fido_ble::frameKeepalive(fido_ble::kKeepaliveProcessing, 20));
 }
 
 void test_frame_multi_fragment(void) {
@@ -779,6 +794,8 @@ class PinStateWriteFailureBackend : public storage::StorageBackend {
   explicit PinStateWriteFailureBackend(storage::MemoryStorageBackend& inner)
       : rejectPinState(false), inner_(inner) {}
 
+  bool exists(const char* key) const override { return inner_.exists(key); }
+
   bool read(const char* key, util::Bytes& value) const override {
     return inner_.read(key, value);
   }
@@ -922,6 +939,82 @@ void test_credentialstore_list_and_erase_compacts(void) {
 
   storage::CredentialRecord loaded;
   TEST_ASSERT_FALSE(store.loadByCredentialId(spanOf(idB), loaded));
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idC), loaded));
+}
+
+class MissingKeyReadFailureBackend : public storage::MemoryStorageBackend {
+ public:
+  bool failCount = false;
+  bool failCounter = false;
+
+  bool read(const char* key, util::Bytes& value) const override {
+    if (failCount && key != nullptr && std::string(key) == "cred_count") {
+      return false;
+    }
+    if (failCounter && key != nullptr && key[0] == 'n') {
+      return false;
+    }
+    return storage::MemoryStorageBackend::read(key, value);
+  }
+};
+
+void test_store_failed_count_read_does_not_overwrite_credentials(void) {
+  crypto::FakeCrypto fake;
+  MissingKeyReadFailureBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes keyA = patternedBytes(32, 23, 1);
+  const util::Bytes keyB = patternedBytes(32, 23, 2);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyA, idA, "a.example", "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyB, idB, "b.example", "bob")));
+
+  backend.failCount = true;
+  TEST_ASSERT_FALSE(
+      store.save(sampleCredential(keyB, idB, "b.example", "bob")));
+
+  backend.failCount = false;
+  storage::CredentialRecord loaded;
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idA), loaded));
+  TEST_ASSERT_EQUAL_STRING("alice", loaded.userName.c_str());
+}
+
+class CredentialWriteFailureBackend : public storage::MemoryStorageBackend {
+ public:
+  bool rejectCred1 = false;
+
+  bool write(const char* key, util::ByteSpan value) override {
+    if (rejectCred1 && key != nullptr && std::string(key) == "cred_1") {
+      return false;
+    }
+    return storage::MemoryStorageBackend::write(key, value);
+  }
+};
+
+void test_credentialstore_erase_one_survives_write_failure(void) {
+  crypto::FakeCrypto fake;
+  CredentialWriteFailureBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes keyA = patternedBytes(32, 21, 4);
+  const util::Bytes keyB = patternedBytes(32, 21, 5);
+  const util::Bytes keyC = patternedBytes(32, 21, 6);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB));
+  const util::Bytes idC = store.makeCredentialId(spanOf(keyC));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyA, idA, "a.example", "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyB, idB, "b.example", "bob")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyC, idC, "c.example", "carol")));
+
+  backend.rejectCred1 = true;
+  TEST_ASSERT_FALSE(store.eraseCredential(1));
+
+  storage::CredentialRecord loaded;
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idA), loaded));
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idB), loaded));
   TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idC), loaded));
 }
 
@@ -1137,6 +1230,19 @@ void test_pin_persist_failure_fails_closed(void) {
   TEST_ASSERT_EQUAL_UINT8(0, reopened.pinRetries());
   TEST_ASSERT_FALSE(reopened.verifyPin(spanOf(pin)));
   TEST_ASSERT_FALSE(reopened.verifyPin(spanOf(wrong)));
+}
+
+void test_short_pin_state_locks_device(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  const uint8_t shortState[] = {0x08};
+  TEST_ASSERT_TRUE(
+      backend.write("pin_state", util::ByteSpan(shortState, sizeof(shortState))));
+
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  TEST_ASSERT_TRUE(store.pinBlocked());
+  TEST_ASSERT_EQUAL_UINT8(0, store.pinRetries());
 }
 
 void test_dev_secret_length_rejected(void) {
@@ -1502,6 +1608,69 @@ util::Bytes makeCredentialParams(const util::Bytes& encodedAlgorithms) {
   params.insert(params.end(), encodedAlgorithms.begin(),
                 encodedAlgorithms.end());
   return params;
+}
+
+util::Bytes makeCredentialParamsWithUser(size_t userIdLength,
+                                         size_t nameLength,
+                                         size_t displayNameLength) {
+  const uint8_t hash32[32] = {0};
+  const util::Bytes userId(userIdLength, 0x42);
+  const std::string name(nameLength, 'a');
+  const std::string displayName(displayNameLength, 'A');
+  const util::ByteSpan nameBytes(
+      reinterpret_cast<const uint8_t*>(name.data()), name.size());
+  const util::ByteSpan displayNameBytes(
+      reinterpret_cast<const uint8_t*>(displayName.data()),
+      displayName.size());
+
+  uint8_t buf[1024];
+  cbor::Writer writer(buf, sizeof(buf));
+  TEST_ASSERT_TRUE(writer.beginMap(4));
+  TEST_ASSERT_TRUE(writer.writeUint(0x01));
+  TEST_ASSERT_TRUE(writer.writeBytes(util::ByteSpan(hash32, sizeof(hash32))));
+  TEST_ASSERT_TRUE(writer.writeUint(0x02));
+  TEST_ASSERT_TRUE(writer.beginMap(1));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("id")));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("example.com")));
+  TEST_ASSERT_TRUE(writer.writeUint(0x03));
+  TEST_ASSERT_TRUE(writer.beginMap(3));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("id")));
+  TEST_ASSERT_TRUE(writer.writeBytes(spanOf(userId)));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("name")));
+  TEST_ASSERT_TRUE(writer.writeText(nameBytes));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("displayName")));
+  TEST_ASSERT_TRUE(writer.writeText(displayNameBytes));
+  TEST_ASSERT_TRUE(writer.writeUint(0x04));
+  TEST_ASSERT_TRUE(writer.beginArray(1));
+  TEST_ASSERT_TRUE(writer.beginMap(1));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("alg")));
+  TEST_ASSERT_TRUE(writer.writeInt(-7));
+
+  const util::ByteSpan encoded = writer.result();
+  return util::Bytes(encoded.data, encoded.data + encoded.size);
+}
+
+util::Bytes getAssertionParamsWithAllowList(size_t count, size_t idLength) {
+  const uint8_t hash32[32] = {0};
+  const util::Bytes id(idLength, 0x11);
+
+  uint8_t buf[2048];
+  cbor::Writer writer(buf, sizeof(buf));
+  TEST_ASSERT_TRUE(writer.beginMap(3));
+  TEST_ASSERT_TRUE(writer.writeUint(0x01));
+  TEST_ASSERT_TRUE(writer.writeText(textSpan("example.com")));
+  TEST_ASSERT_TRUE(writer.writeUint(0x02));
+  TEST_ASSERT_TRUE(writer.writeBytes(util::ByteSpan(hash32, sizeof(hash32))));
+  TEST_ASSERT_TRUE(writer.writeUint(0x03));
+  TEST_ASSERT_TRUE(writer.beginArray(count));
+  for (size_t i = 0; i < count; ++i) {
+    TEST_ASSERT_TRUE(writer.beginMap(1));
+    TEST_ASSERT_TRUE(writer.writeText(textSpan("id")));
+    TEST_ASSERT_TRUE(writer.writeBytes(spanOf(id)));
+  }
+
+  const util::ByteSpan encoded = writer.result();
+  return util::Bytes(encoded.data, encoded.data + encoded.size);
 }
 
 // clientPIN parameters {2: 2 (getKeyAgreement), 3: <raw keyAgreement>}.
@@ -1933,6 +2102,91 @@ void test_dispatch_rejects_malformed_algorithms(void) {
   TEST_ASSERT_EQUAL_INT(1, authenticator.makeCredentialCalls);
   TEST_ASSERT_EQUAL_size_t(1, authenticator.algorithms.size());
   TEST_ASSERT_EQUAL_INT64(-7, authenticator.algorithms[0]);
+}
+
+void test_dispatch_rejects_oversized_user_id(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  CountingAuthenticator authenticator(crypto, store, ui);
+  util::Bytes response;
+
+  const util::Bytes params = makeCredentialParamsWithUser(65, 1, 1);
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_PARAMETER),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x01, params)), response, authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.makeCredentialCalls);
+}
+
+void test_dispatch_rejects_oversized_user_name(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  CountingAuthenticator authenticator(crypto, store, ui);
+  util::Bytes response;
+
+  const util::Bytes params = makeCredentialParamsWithUser(1, 129, 1);
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_PARAMETER),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x01, params)), response, authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.makeCredentialCalls);
+}
+
+void test_dispatch_rejects_oversized_user_display_name(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  CountingAuthenticator authenticator(crypto, store, ui);
+  util::Bytes response;
+
+  const util::Bytes params = makeCredentialParamsWithUser(1, 1, 129);
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_PARAMETER),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x01, params)), response, authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.makeCredentialCalls);
+}
+
+void test_dispatch_rejects_oversized_credential_list(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  CountingAuthenticator authenticator(crypto, store, ui);
+  util::Bytes response;
+
+  const util::Bytes params = getAssertionParamsWithAllowList(9, 1);
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_PARAMETER),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x02, params)), response, authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.getAssertionCalls);
+}
+
+void test_dispatch_rejects_oversized_credential_id_in_list(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  CountingAuthenticator authenticator(crypto, store, ui);
+  util::Bytes response;
+
+  const util::Bytes params = getAssertionParamsWithAllowList(1, 129);
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_PARAMETER),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x02, params)), response, authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.getAssertionCalls);
 }
 
 void test_dispatch_makecredential_windows_pin_key_order(void) {
@@ -2839,6 +3093,13 @@ void test_getassertion_legacy_counter_write_failure_denies(void) {
 
 class CorruptSecondLegacyCounterBackend : public storage::MemoryStorageBackend {
  public:
+  bool exists(const char* key) const override {
+    if (key != nullptr && key[0] == 'n' && ++counterChecks == 2) {
+      return true;  // The corrupt key is present, just unreadable as u32.
+    }
+    return storage::MemoryStorageBackend::exists(key);
+  }
+
   bool read(const char* key, util::Bytes& value) const override {
     if (key != nullptr && key[0] == 'n' && ++counterReads == 2) {
       value.assign(3, 0);  // Valid presence, invalid u32 payload.
@@ -2848,6 +3109,7 @@ class CorruptSecondLegacyCounterBackend : public storage::MemoryStorageBackend {
   }
 
  private:
+  mutable int counterChecks = 0;
   mutable int counterReads = 0;
 };
 
@@ -2883,6 +3145,33 @@ void test_getassertion_failed_legacy_counter_load_drops_pending(void) {
       static_cast<int>(authenticator.getNextAssertion(next)));
   TEST_ASSERT_TRUE(next.empty());
   TEST_ASSERT_EQUAL_INT(0, ui.calls);
+}
+
+void test_getassertion_failed_legacy_counter_read_denies(void) {
+  crypto::FakeCrypto crypto;
+  MissingKeyReadFailureBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes key = patternedBytes(32, 9, 6);
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(id);
+  util::Bytes first;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, first)));
+
+  authenticator.cancel();
+  backend.failCounter = true;
+  util::Bytes second;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::NOT_ALLOWED),
+      static_cast<int>(authenticator.getAssertion(request, second)));
+  TEST_ASSERT_TRUE(second.empty());
 }
 
 void test_getassertion_failure_preserves_counter_and_pending(void) {
@@ -3408,6 +3697,29 @@ class ClockAuthenticator : public fido2::Authenticator {
   uint32_t now = 0;
 };
 
+// Advances the shared clock while a prompt waits, modelling a user who presses
+// the button long after the PIN/UV token was issued.
+class PromptClockUi : public ui::FakeUi {
+ public:
+  uint32_t* clock = nullptr;
+
+  ui::UiResult confirmRegistration(const std::string& rpId,
+                                   const std::string& user) override {
+    if (clock != nullptr) {
+      *clock += 10000;
+    }
+    return ui::FakeUi::confirmRegistration(rpId, user);
+  }
+
+  ui::UiResult confirmAuthentication(const std::string& rpId,
+                                     const std::string& user) override {
+    if (clock != nullptr) {
+      *clock += 10000;
+    }
+    return ui::FakeUi::confirmAuthentication(rpId, user);
+  }
+};
+
 }  // namespace
 
 void test_store_init_refuses_missing_secret_with_existing_data(void) {
@@ -3462,6 +3774,31 @@ void test_pin_uv_token_expires_after_10s(void) {
   TEST_ASSERT_EQUAL_size_t(0, response.size());
 }
 
+void test_pin_uv_token_expires_during_registration_prompt(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  PromptClockUi ui;
+  ClockAuthenticator authenticator(crypto, store, ui);
+  ui.clock = &authenticator.now;
+  const PlatformKey key = makePlatformKey(crypto);
+  setPinViaClientPin(crypto, authenticator, key, "1234");
+  const util::Bytes token =
+      tokenViaClientPin(crypto, authenticator, key, "1234");
+
+  ctap::MakeCredentialRequest request = baseMakeCredentialRequest();
+  request.pinUvAuthProtocol = 1;
+  request.pinUvAuthParam =
+      authenticate(crypto, spanOf(token), spanOf(request.clientDataHash));
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::PIN_AUTH_INVALID),
+      static_cast<int>(authenticator.makeCredential(request, response)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  assertNoCredentials(store);
+}
+
 void test_clientpin_get_retries(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -3480,6 +3817,49 @@ void test_clientpin_get_retries(void) {
   // CTAP2 reports zero retries when no PIN is set so clients offer to create
   // one instead of asking for an existing PIN that cannot possibly match.
   TEST_ASSERT_EQUAL_UINT64(0, retries);
+}
+
+void test_clientpin_requires_local_confirmation(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  const PlatformKey key = makePlatformKey(crypto);
+  const util::Bytes shared = getSharedSecret(crypto, authenticator, key);
+  const util::Bytes newPinEnc =
+      encryptedBlock(crypto, spanOf(shared), spanOf(paddedPin("1234")));
+  const util::Bytes param =
+      authenticate(crypto, spanOf(shared), spanOf(newPinEnc));
+  const util::Bytes setPin =
+      pinParams(0x03, &key.cose, &param, &newPinEnc, nullptr);
+
+  ui.pushResult(ui::UiResult::Rejected);
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OPERATION_DENIED),
+      static_cast<int>(sendClientPin(authenticator, setPin, response)));
+  TEST_ASSERT_FALSE(store.pinSet());
+
+  ui.pushResult(ui::UiResult::Timeout);
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::USER_ACTION_TIMEOUT),
+      static_cast<int>(sendClientPin(authenticator, setPin, response)));
+  TEST_ASSERT_FALSE(store.pinSet());
+
+  setPinViaClientPin(crypto, authenticator, key, "1234");
+  TEST_ASSERT_TRUE(store.pinSet());
+
+  const util::Bytes tokenShared = getSharedSecret(crypto, authenticator, key);
+  const util::Bytes pinHashEnc = encryptedBlock(
+      crypto, spanOf(tokenShared), spanOf(pinHashPrefix(crypto, "1234")));
+  const util::Bytes getToken =
+      pinParams(0x05, &key.cose, nullptr, nullptr, &pinHashEnc);
+  ui.pushResult(ui::UiResult::Rejected);
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OPERATION_DENIED),
+      static_cast<int>(sendClientPin(authenticator, getToken, response)));
 }
 
 void test_clientpin_get_uv_retries(void) {
@@ -3937,6 +4317,41 @@ void test_getnextassertion_drops_expired_uv(void) {
                     0x04) == 0);
 }
 
+void test_pin_uv_token_expires_during_authentication_prompt(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes key = patternedBytes(32, 5, 12);
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      key, id, "example.com", "alice")));
+
+  PromptClockUi ui;
+  ClockAuthenticator authenticator(crypto, store, ui);
+  ui.clock = &authenticator.now;
+  const PlatformKey platformKey = makePlatformKey(crypto);
+  setPinViaClientPin(crypto, authenticator, platformKey, "1234");
+  const util::Bytes token =
+      tokenViaClientPin(crypto, authenticator, platformKey, "1234");
+
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(id);
+  request.pinUvAuthProtocol = 1;
+  request.pinUvAuthParam =
+      authenticate(crypto, spanOf(token), spanOf(request.clientDataHash));
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::PIN_AUTH_INVALID),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+
+  storage::CredentialRecord record;
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(id), record));
+  TEST_ASSERT_EQUAL_UINT32(7, record.signCount);
+}
+
 void test_reset_denied_keeps_state(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -4307,6 +4722,17 @@ void test_ctap_is_cancel_request_both_encodings(void) {
   TEST_ASSERT_FALSE(ctap::isCancelRequest(spanOf(empty)));
 }
 
+void test_ctap_is_cancel_request_bare_three(void) {
+  const util::Bytes bare = {0x03};
+  TEST_ASSERT_TRUE(ctap::isCancelRequest(spanOf(bare)));
+}
+
+void test_ctap_is_cancel_request_reordered_map(void) {
+  // {2: {}, 1: 3} -- CBOR map key order is not significant.
+  const util::Bytes reordered = {0xA2, 0x02, 0xA0, 0x01, 0x03};
+  TEST_ASSERT_TRUE(ctap::isCancelRequest(spanOf(reordered)));
+}
+
 void test_cancelflag_consume_clears_pending_request(void) {
   util::CancelFlag flag;
   TEST_ASSERT_FALSE(flag.pending());
@@ -4652,6 +5078,8 @@ void test_settings_menu_accounts_window_and_delete_one(void) {
   TEST_ASSERT_EQUAL_size_t(4, menu.view().items.size());
   TEST_ASSERT_TRUE(menu.view().moreAbove);
   TEST_ASSERT_FALSE(menu.view().moreBelow);
+  TEST_ASSERT_EQUAL_STRING("Delete stored accounts only",
+                           menu.view().items[menu.view().selected].c_str());
 
   for (int i = 0; i < 6; ++i) {
     menu.previous();
@@ -4726,9 +5154,10 @@ void test_settings_menu_delete_all_requires_confirmation(void) {
   menu.next();
   menu.next();
   menu.activate();
-  menu.next();  // "Delete all" follows the single account.
+  menu.next();  // The delete row follows the single account.
   menu.activate();
-  TEST_ASSERT_EQUAL_STRING("Delete all accounts?", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_STRING("Delete stored accounts only?",
+                           menu.view().title.c_str());
   TEST_ASSERT_EQUAL_INT(0, accounts.eraseAllCalls);
   menu.activate();
   TEST_ASSERT_EQUAL_INT(1, accounts.eraseAllCalls);
@@ -4796,7 +5225,8 @@ void test_settings_menu_view_flags_in_all_states(void) {
   TEST_ASSERT_FALSE(menu.view().moreAbove);
   TEST_ASSERT_FALSE(menu.view().moreBelow);
   menu.activate();
-  TEST_ASSERT_EQUAL_STRING("Delete all accounts?", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_STRING("Delete stored accounts only?",
+                           menu.view().title.c_str());
   TEST_ASSERT_EQUAL_size_t(0, menu.view().windowStart);
   TEST_ASSERT_FALSE(menu.view().moreAbove);
   TEST_ASSERT_FALSE(menu.view().moreBelow);
@@ -4926,6 +5356,7 @@ int main(int, char **) {
   RUN_TEST(test_cbor_bool_and_null);
   RUN_TEST(test_frame_single_init);
   RUN_TEST(test_keepalive_is_framed_as_ctap_ble_message);
+  RUN_TEST(test_keepalive_processing_is_framed);
   RUN_TEST(test_frame_multi_fragment);
   RUN_TEST(test_frame_seq_wrap);
   RUN_TEST(test_frame_reject_oversize);
@@ -4936,6 +5367,8 @@ int main(int, char **) {
   RUN_TEST(test_credential_id_tamper);
   RUN_TEST(test_save_load_resident);
   RUN_TEST(test_credentialstore_list_and_erase_compacts);
+  RUN_TEST(test_store_failed_count_read_does_not_overwrite_credentials);
+  RUN_TEST(test_credentialstore_erase_one_survives_write_failure);
   RUN_TEST(test_credentialstore_erase_all_preserves_pin_and_secret);
   RUN_TEST(test_credentialstore_list_skips_corrupt_record);
   RUN_TEST(test_find_by_rp_id);
@@ -4943,6 +5376,7 @@ int main(int, char **) {
   RUN_TEST(test_factory_reset_clears_all);
   RUN_TEST(test_credential_id_rp_binding);
   RUN_TEST(test_pin_persist_failure_fails_closed);
+  RUN_TEST(test_short_pin_state_locks_device);
   RUN_TEST(test_dev_secret_length_rejected);
   RUN_TEST(test_dispatch_getinfo_bare_command);
   RUN_TEST(test_getinfo_uv_option_is_false);
@@ -4954,6 +5388,11 @@ int main(int, char **) {
   RUN_TEST(test_dispatch_invalid_cbor);
   RUN_TEST(test_dispatch_missing_parameter);
   RUN_TEST(test_dispatch_rejects_malformed_algorithms);
+  RUN_TEST(test_dispatch_rejects_oversized_user_id);
+  RUN_TEST(test_dispatch_rejects_oversized_user_name);
+  RUN_TEST(test_dispatch_rejects_oversized_user_display_name);
+  RUN_TEST(test_dispatch_rejects_oversized_credential_list);
+  RUN_TEST(test_dispatch_rejects_oversized_credential_id_in_list);
   RUN_TEST(test_dispatch_rejects_deep_key_agreement);
   RUN_TEST(test_makecredential_resident);
   RUN_TEST(test_makecredential_uv_bit_stays_clear_without_verification);
@@ -4977,11 +5416,15 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_sign_count_increments);
   RUN_TEST(test_getassertion_legacy_counter_write_failure_denies);
   RUN_TEST(test_getassertion_failed_legacy_counter_load_drops_pending);
+  RUN_TEST(test_getassertion_failed_legacy_counter_read_denies);
   RUN_TEST(test_getassertion_failure_preserves_counter_and_pending);
   RUN_TEST(test_getassertion_user_selected_reflects_selection);
   RUN_TEST(test_store_init_refuses_missing_secret_with_existing_data);
   RUN_TEST(test_pin_uv_token_expires_after_10s);
+  RUN_TEST(test_pin_uv_token_expires_during_registration_prompt);
+  RUN_TEST(test_pin_uv_token_expires_during_authentication_prompt);
   RUN_TEST(test_clientpin_get_retries);
+  RUN_TEST(test_clientpin_requires_local_confirmation);
   RUN_TEST(test_clientpin_get_uv_retries);
   RUN_TEST(test_clientpin_set_and_get_token);
   RUN_TEST(test_clientpin_wrong_pin_invalid);
@@ -5041,6 +5484,8 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_fit_card_lines_budget);
   RUN_TEST(test_cancelflag_consume_clears_pending_request);
   RUN_TEST(test_ctap_is_cancel_request_both_encodings);
+  RUN_TEST(test_ctap_is_cancel_request_bare_three);
+  RUN_TEST(test_ctap_is_cancel_request_reordered_map);
   RUN_TEST(test_fidoble_consume_cancel_request_is_bool);
   return UNITY_END();
 }

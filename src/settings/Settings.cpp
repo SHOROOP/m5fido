@@ -134,7 +134,7 @@ size_t SettingsMenu::itemCount() const {
     case State::Sound:
       return 2;
     case State::Accounts:
-      return entries_.size() + 1;  // The last row is "Delete all".
+      return entries_.size() + 1;  // The last row deletes stored accounts only.
     case State::ConfirmOne:
     case State::ConfirmAll:
       return 1;
@@ -175,7 +175,7 @@ Orientation SettingsMenu::selectedOrientation() const {
 
 std::string SettingsMenu::accountLabel(size_t index) const {
   if (index >= entries_.size()) {
-    return "Delete all";
+    return "Delete stored accounts only";
   }
   const AccountEntry& entry = entries_[index];
   return std::to_string(index + 1) + "  " + entry.rpId + " / " +
@@ -366,8 +366,8 @@ MenuView SettingsMenu::view() const {
       view.footer = kConfirmFooter;
       return view;
     case State::ConfirmAll:
-      view.title = "Delete all accounts?";
-      view.items = {"PIN and keys stay intact"};
+      view.title = "Delete stored accounts only?";
+      view.items = {"PIN and device secret stay intact"};
       view.selected = 0;
       view.footer = kConfirmFooter;
       return view;

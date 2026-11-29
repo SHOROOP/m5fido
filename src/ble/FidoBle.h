@@ -46,9 +46,9 @@ class FidoBle {
   // fragment is passed here separately.
   void notifyFrame(util::ByteSpan frame);
 
-  // Sends a framed `0x82 || status` KEEPALIVE while a CTAP request is being
-  // processed. M5Ui calls this from its blocking confirmation loop; calls
-  // outside request processing are ignored.
+  // Sends a framed CTAP BLE KEEPALIVE while a CTAP request is being processed.
+  // M5Ui calls this from its blocking confirmation loop; calls outside request
+  // processing are ignored.
   void sendKeepalive(uint8_t status);
 
   // Status bar only: no host connection exists until begin() creates the
@@ -67,8 +67,8 @@ class FidoBle {
   void sendResponse(uint8_t cmd, const util::Bytes& payload);
 };
 
-// Returns the most recently constructed live FidoBle, or nullptr. Intended for
-// Task 11's M5Ui: activeInstance()->sendKeepalive(0x01 / 0x02).
+// Returns the most recently constructed live FidoBle, or nullptr. Used by M5Ui
+// to send keepalives from its blocking user-presence prompt.
 FidoBle* activeInstance();
 
 }  // namespace fido_ble

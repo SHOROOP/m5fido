@@ -24,11 +24,11 @@ class NvsStorageBackend final : public StorageBackend {
   // caller must not build a CredentialStore on a backend that failed to open.
   bool begin();
 
-  // StorageBackend: read() returns false when the key is absent (an existing
-  // zero-length blob is returned as an empty value, i.e. still present), but
-  // also for a present-but-corrupt/short blob whose bytes could not be read
-  // back in full: the interface has no separate error channel. write(), erase()
+  // StorageBackend: exists() distinguishes absence from a failed read. A
+  // zero-length blob counts as present; read() also fails for a present blob
+  // whose bytes could not be read back in full. write(), erase()
   // and eraseAll() report the real outcome of the underlying NVS operation.
+  bool exists(const char* key) const override;
   bool read(const char* key, util::Bytes& value) const override;
   bool write(const char* key, util::ByteSpan value) override;
   bool erase(const char* key) override;

@@ -62,17 +62,9 @@ Replace `COM5` with your serial port, or omit `--upload-port` and let PlatformIO
 detect it. If PlatformIO installed the `pio` command, `pio run ...` is an
 equivalent shortcut.
 
-The firmware uses the `huge_app.csv` partition layout. When upgrading from an
-older layout, the whole flash must be erased once, otherwise the new partition
-table will not take effect:
-
-```bash
-python -m platformio run -e m5stack-stickc-plus2 -t erase
-```
-
-> **Warning:** a full erase destroys the device secret, PIN state, all resident
-> credentials and BLE bonds. Re-pair the device and re-register passkeys
-> afterwards.
+The firmware uses the `huge_app.csv` partition layout. A normal upload writes
+the new partition table and keeps NVS data. `-t erase` is a factory wipe only:
+it destroys the device secret, PIN state, credentials and BLE bonds.
 
 ## Usage
 
@@ -107,14 +99,15 @@ python -m platformio run -e m5stack-stickc-plus2 -t erase
 - **Orientation**: `Portrait`, `Landscape A` (default) or `Landscape B`. Saved in
   NVS under `uirot`; if the write fails, the menu shows `Not saved`.
 - **Accounts**: browse stored accounts (`NN rpId / userName`) with **B**/**C**.
-  `Delete all` removes credentials only; it does **not** run CTAP
-  `factoryReset()` — PIN, device secret and CTAP commands remain intact.
-  Deletion requires a second **A** press; **B**/**C** cancel it.
+  `Delete stored accounts only` removes stored credential records; it does
+  **not** run CTAP `factoryReset()` — PIN, device secret and already issued
+  self-contained IDs remain valid. A factory reset is needed to revoke those
+  old IDs. Deletion requires a second **A** press; **B**/**C** cancel it.
 - Hold **C** to power off.
 
 ## Testing
 
-Native tests do not need a board (128 test cases, including
+Native tests do not need a board (143 test cases, including
 `test_dispatch_selection`). On Windows, add MinGW-w64 to `PATH` first:
 
 ```powershell
