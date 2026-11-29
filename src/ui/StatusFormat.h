@@ -145,6 +145,12 @@ inline bool statusRefreshDue(uint32_t now, uint32_t last, uint32_t interval) {
   return interval > 0 && static_cast<uint32_t>(now - last) >= interval;
 }
 
+constexpr uint32_t kStatusDisplayMs = 5000;
+
+inline bool statusScreenExpired(uint32_t now, uint32_t shownAt) {
+  return statusRefreshDue(now, shownAt, kStatusDisplayMs);
+}
+
 // What the bar paints: only these two values can change without a screen
 // redraw. A disconnect after a CTAP response must repaint just as a battery
 // change does.

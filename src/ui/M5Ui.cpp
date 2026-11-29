@@ -185,6 +185,10 @@ void M5Ui::poll() {
     powerOff();
   }
   const uint32_t now = millis();
+  if (screen_ == Screen::Status &&
+      ui::statusScreenExpired(now, statusShownAtMs_)) {
+    showIdle();
+  }
   // Keep sampling the bar even in idle: after a response the host can drop the
   // BLE link later than the IdleGuard redraw, and no CTAP keepalive is running.
   if (ready_ &&
@@ -568,6 +572,7 @@ void M5Ui::showStatus(const std::string& text) {
   menu_.close();
   resetPromptCue();
   settingsHoldBlocked_ = true;
+  statusShownAtMs_ = millis();
   screen_ = Screen::Status;
   badge_ = "Status";
   lines_ = {text};

@@ -92,6 +92,7 @@ class M5Ui final : public Ui {
   int batteryLevel_ = -1;
   bool bleConnected_ = false;
   uint32_t lastChrome_ = 0;
+  uint32_t statusShownAtMs_ = 0;
   bool ready_;
   bool settingsHoldBlocked_ = false;
   settings::SettingsStore* settings_ = nullptr;

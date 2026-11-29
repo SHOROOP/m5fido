@@ -5200,6 +5200,13 @@ void test_status_refresh_due_survives_millis_wrap(void) {
   TEST_ASSERT_TRUE(ui::statusRefreshDue(20u, last, 100));  // 100 ms elapsed
 }
 
+void test_status_screen_expires_after_five_seconds(void) {
+  TEST_ASSERT_TRUE(ui::statusScreenExpired(5000, 0));
+  TEST_ASSERT_FALSE(ui::statusScreenExpired(4999, 0));
+  TEST_ASSERT_TRUE(ui::statusScreenExpired(0, 0xFFFFEC78u));  // wrap-safe 5000 ms
+  TEST_ASSERT_FALSE(ui::statusScreenExpired(0, 0xFFFFEC79u));
+}
+
 void test_status_snapshot_changed_detects_ble_disconnect(void) {
   const ui::StatusSnapshot connected{87, true};
   const ui::StatusSnapshot disconnected{87, false};
@@ -6047,6 +6054,7 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_ble_state_labels);
   RUN_TEST(test_status_refresh_due_uses_its_own_interval);
   RUN_TEST(test_status_refresh_due_survives_millis_wrap);
+  RUN_TEST(test_status_screen_expires_after_five_seconds);
   RUN_TEST(test_status_snapshot_changed_detects_ble_disconnect);
   RUN_TEST(test_status_snapshot_changed_detects_battery_change);
   RUN_TEST(test_idle_footer_has_settings_hint);
