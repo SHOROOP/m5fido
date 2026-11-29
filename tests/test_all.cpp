@@ -5006,6 +5006,13 @@ void test_fidoble_consume_cancel_request_is_bool(void) {
   TEST_ASSERT_TRUE(HasConsumeCancelRequest<fido_ble::FidoBle>::value);
 }
 
+void test_fidoble_fido_characteristics_require_encryption(void) {
+  // ESP_GATT_PERM_READ_ENCRYPTED (1 << 1) | ESP_GATT_PERM_WRITE_ENCRYPTED
+  // (1 << 5) as defined by the installed ESP32 core 2.0.x.
+  TEST_ASSERT_EQUAL_UINT32((1u << 1) | (1u << 5),
+                           fido_ble::kFidoGattPermissions);
+}
+
 void test_ctap_is_cancel_request_both_encodings(void) {
   const util::Bytes prefixed = {0x03, 0xA0};
   TEST_ASSERT_TRUE(ctap::isCancelRequest(spanOf(prefixed)));
@@ -5792,5 +5799,6 @@ int main(int, char **) {
   RUN_TEST(test_ctap_is_cancel_request_bare_three);
   RUN_TEST(test_ctap_is_cancel_request_reordered_map);
   RUN_TEST(test_fidoble_consume_cancel_request_is_bool);
+  RUN_TEST(test_fidoble_fido_characteristics_require_encryption);
   return UNITY_END();
 }

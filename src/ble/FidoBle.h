@@ -14,6 +14,10 @@ class Ui;
 
 namespace fido_ble {
 
+// ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED from the
+// espressif32 2.0.x SDK. Plain bits keep the native test Arduino-free.
+constexpr uint32_t kFidoGattPermissions = (1u << 1) | (1u << 5);
+
 // FIDO2 CTAP2-over-BLE GATT transport. All BLE/Arduino types live behind the
 // opaque Impl in FidoBle.cpp so this header (and main.cpp) stay Arduino-light.
 //

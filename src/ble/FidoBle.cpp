@@ -9,11 +9,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <queue>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "../ctap/Ctap.h"
 #include "../ctap/Types.h"
@@ -67,6 +69,10 @@ struct FidoBle::Impl {
   // Idle disconnects have no queued CANCEL to dispatch; loop() consumes this
   // flag on the main task and cancels CTAP state there.
   std::atomic<bool> disconnectCancel;
+  // Set by onConnect() and checked by onControlPointWrite() on the BLE task;
+  // no CTAP request is accepted from a peer without a stored bond.
+  esp_bd_addr_t connectedPeer;
+  bool peerConnected;
 
   // Guards the assembler, the request queue and the keepalive state. BLE
   // callbacks only touch these fields; CTAP work happens in loop().
@@ -84,7 +90,42 @@ struct FidoBle::Impl {
   // stack, and it must never hold the callback-side state mutex.
   std::mutex sendMutex;
 
+  void onConnect(esp_ble_gatts_cb_param_t* param) {
+    if (param == nullptr) {
+      return;
+    }
+    std::memcpy(connectedPeer, param->connect.remote_bda,
+                sizeof(connectedPeer));
+    peerConnected = true;
+  }
+
+  bool peerIsBonded() const {
+    if (!peerConnected) {
+      return false;
+    }
+    int count = esp_ble_get_bond_device_num();
+    if (count <= 0) {
+      return false;
+    }
+    std::vector<esp_ble_bond_dev_t> devices(static_cast<size_t>(count));
+    if (esp_ble_get_bond_device_list(&count, devices.data()) != ESP_OK) {
+      return false;
+    }
+    for (int i = 0; i < count; ++i) {
+      if (std::memcmp(devices[i].bd_addr, connectedPeer,
+                      sizeof(connectedPeer)) == 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void onControlPointWrite(const uint8_t* data, size_t size) {
+    if (!peerIsBonded()) {
+      std::lock_guard<std::mutex> lock(stateMutex);
+      assembler.reset();
+      return;
+    }
     if (data == nullptr || size == 0 || size > CONTROL_POINT_LENGTH) {
       std::lock_guard<std::mutex> lock(stateMutex);
       assembler.reset();
@@ -142,6 +183,8 @@ struct FidoBle::Impl {
     }
     keepaliveActive = false;
     restartAdvertising = true;
+    peerConnected = false;
+    std::memset(connectedPeer, 0, sizeof(connectedPeer));
     hostCancel.request();
     disconnectCancel.store(true);
   }
@@ -167,6 +210,9 @@ class ServerCallbacks : public BLEServerCallbacks {
  public:
   explicit ServerCallbacks(FidoBle::Impl& impl) : impl_(impl) {}
 
+  void onConnect(BLEServer*, esp_ble_gatts_cb_param_t* param) override {
+    impl_.onConnect(param);
+  }
   void onDisconnect(BLEServer*) override { impl_.onDisconnect(); }
 
  private:
@@ -223,6 +269,8 @@ FidoBle::Impl::Impl(fido2::Authenticator& auth)
       ui(nullptr),
       pairingFailed(false),
       disconnectCancel(false),
+      connectedPeer(),
+      peerConnected(false),
       restartAdvertising(false),
       keepaliveActive(false),
       queueDropped(false) {}
@@ -283,27 +331,35 @@ void FidoBle::begin() {
 
   BLEService* service =
       impl_->server->createService(BLEUUID(static_cast<uint16_t>(0xFFFD)));
+  const esp_gatt_perm_t permissions =
+      static_cast<esp_gatt_perm_t>(kFidoGattPermissions);
 
   impl_->controlPoint = service->createCharacteristic(
       BLEUUID(kControlPointUuid),
       BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
   impl_->controlPoint->setCallbacks(impl_->controlPointCallbacks);
+  impl_->controlPoint->setAccessPermissions(permissions);
 
   impl_->status = service->createCharacteristic(BLEUUID(kStatusUuid),
                                                 BLECharacteristic::PROPERTY_NOTIFY);
-  impl_->status->addDescriptor(new BLE2902());
+  impl_->status->setAccessPermissions(permissions);
+  BLE2902* cccd = new BLE2902();
+  cccd->setAccessPermissions(permissions);
+  impl_->status->addDescriptor(cccd);
 
   // FIDO BLE Control Point Length: big-endian 512.
   uint8_t lengthValue[2] = {0x02, 0x00};
   BLECharacteristic* length = service->createCharacteristic(
       BLEUUID(kLengthUuid), BLECharacteristic::PROPERTY_READ);
   length->setValue(lengthValue, sizeof(lengthValue));
+  length->setAccessPermissions(permissions);
 
   // Service Revision Bitfield: bit 0x20 = FIDO 2.0 revision 1.
   uint8_t revisionValue[1] = {0x20};
   BLECharacteristic* revision = service->createCharacteristic(
       BLEUUID(kRevisionUuid), BLECharacteristic::PROPERTY_READ);
   revision->setValue(revisionValue, sizeof(revisionValue));
+  revision->setAccessPermissions(permissions);
 
   service->start();
 
