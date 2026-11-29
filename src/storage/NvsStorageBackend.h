@@ -2,6 +2,7 @@
 
 #include <Preferences.h>
 
+#include "NvsKeyAlias.h"
 #include "StorageBackend.h"
 
 namespace storage {
@@ -15,7 +16,7 @@ namespace storage {
 //
 // Call begin() from setup() after nvs_flash_init() has succeeded. Keys longer
 // than the NVS limit of 15 characters are mapped to a deterministic short
-// alias (see the .cpp) so the portable store need not know that limit. The
+// alias (see NvsKeyAlias.h) so the portable store need not know that limit. The
 // FNV-1a-48 alias format ("L" + 12 hex digits) is a stable on-disk format
 // constant: changing it later would make aliased keys unreadable.
 class NvsStorageBackend final : public StorageBackend {

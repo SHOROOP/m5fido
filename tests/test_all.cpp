@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -17,6 +18,7 @@
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/ecp.h>
 #include "../src/storage/CredentialStore.cpp"
+#include "../src/storage/NvsKeyAlias.h"
 #include "../tests/support/Fakes.h"
 #include "../src/ctap/ClientPin.cpp"
 #include "../src/ctap/Ctap.cpp"
@@ -1022,6 +1024,33 @@ class RecordReadFailureBackend : public MissingKeyReadFailureBackend {
     return MissingKeyReadFailureBackend::read(key, value);
   }
 };
+
+void test_nvs_alias_and_empty_value_rules(void) {
+  char alias[16];
+  TEST_ASSERT_EQUAL_size_t(15, storage::kMaxNvsKeyLength);
+  TEST_ASSERT_EQUAL_STRING("cred_0",
+                           storage::nvsKeyFor("cred_0", alias, sizeof(alias)));
+
+  const char* first =
+      storage::nvsKeyFor("pin_state_mirror", alias, sizeof(alias));
+  TEST_ASSERT_NOT_NULL(first);
+  TEST_ASSERT_EQUAL_size_t(13, std::strlen(first));
+  TEST_ASSERT_EQUAL_CHAR('L', first[0]);
+  for (size_t i = 1; i < 13; ++i) {
+    TEST_ASSERT_TRUE(std::isxdigit(static_cast<unsigned char>(first[i])));
+  }
+  char secondAlias[16];
+  TEST_ASSERT_EQUAL_STRING(
+      first, storage::nvsKeyFor("pin_state_mirror", secondAlias,
+                                sizeof(secondAlias)));
+
+  TEST_ASSERT_NULL(storage::nvsKeyFor(nullptr, alias, sizeof(alias)));
+  TEST_ASSERT_NULL(storage::nvsKeyFor("", alias, sizeof(alias)));
+  const util::Bytes empty;
+  const util::Bytes one{0x01};
+  TEST_ASSERT_FALSE(storage::nvsValueWritable(spanOf(empty)));
+  TEST_ASSERT_TRUE(storage::nvsValueWritable(spanOf(one)));
+}
 
 void test_store_failed_count_read_does_not_overwrite_credentials(void) {
   crypto::FakeCrypto fake;
@@ -6084,6 +6113,7 @@ int main(int, char **) {
   RUN_TEST(test_credential_id_tamper);
   RUN_TEST(test_save_load_resident);
   RUN_TEST(test_credentialstore_list_and_erase_compacts);
+  RUN_TEST(test_nvs_alias_and_empty_value_rules);
   RUN_TEST(test_store_failed_count_read_does_not_overwrite_credentials);
   RUN_TEST(test_credentialstore_rejects_oversized_count_without_touching_slots);
   RUN_TEST(test_credentialstore_rejects_short_count_value);
