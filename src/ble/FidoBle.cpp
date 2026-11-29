@@ -64,6 +64,9 @@ struct FidoBle::Impl {
   SecurityCallbacks* securityCallbacks;
   ui::Ui* ui;
   std::atomic<bool> pairingFailed;
+  // Idle disconnects have no queued CANCEL to dispatch; loop() consumes this
+  // flag on the main task and cancels CTAP state there.
+  std::atomic<bool> disconnectCancel;
 
   // Guards the assembler, the request queue and the keepalive state. BLE
   // callbacks only touch these fields; CTAP work happens in loop().
@@ -140,6 +143,7 @@ struct FidoBle::Impl {
     keepaliveActive = false;
     restartAdvertising = true;
     hostCancel.request();
+    disconnectCancel.store(true);
   }
 
   // Fragment size must fit the peer's negotiated ATT_MTU; otherwise the ESP32
@@ -218,6 +222,7 @@ FidoBle::Impl::Impl(fido2::Authenticator& auth)
       securityCallbacks(new SecurityCallbacks(*this)),
       ui(nullptr),
       pairingFailed(false),
+      disconnectCancel(false),
       restartAdvertising(false),
       keepaliveActive(false),
       queueDropped(false) {}
@@ -319,6 +324,11 @@ void FidoBle::loop() {
     dropped = impl_->queueDropped;
     impl_->queueDropped = false;
     std::swap(pending, impl_->requests);
+  }
+  // A disconnect with no active prompt leaves no queued CANCEL; clear pending
+  // CTAP state here instead of from the BLE callback.
+  if (impl_->disconnectCancel.exchange(false)) {
+    impl_->auth.cancel();
   }
   if (restart) {
     BLEDevice::startAdvertising();

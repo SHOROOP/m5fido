@@ -2093,6 +2093,8 @@ class PendingAssertionProbe : public fido2::Authenticator {
 
   void wipeFrom(size_t first) { wipePendingAssertionsFrom(first); }
 
+  size_t pendingCount() const { return pendingAssertions_.size(); }
+
   const util::Bytes& keyAt(size_t index) const {
     return pendingAssertions_[index].privateKey;
   }
@@ -4491,7 +4493,7 @@ void test_getassertion_uv_with_verified_token(void) {
       static_cast<int>(authenticator.getAssertion(request, response)));
 }
 
-void test_getnextassertion_drops_expired_uv(void) {
+void test_getnextassertion_rejects_expired_uv(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
   storage::CredentialStore store(crypto, backend);
@@ -4525,13 +4527,47 @@ void test_getnextassertion_drops_expired_uv(void) {
   TEST_ASSERT_TRUE((parseAssertionAuthData(parseAssertion(first).authData).flags &
                     0x04) != 0);
 
+  // The token is 10 s old: issuing another assertion without UV would falsely
+  // claim a verification the host no longer has. Fail closed instead.
   authenticator.now = 10000;
-  util::Bytes second;
+  util::Bytes expired;
   TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::OK),
-      static_cast<int>(authenticator.getNextAssertion(second)));
-  TEST_ASSERT_TRUE((parseAssertionAuthData(parseAssertion(second).authData).flags &
-                    0x04) == 0);
+      static_cast<int>(ctap::Status::PIN_AUTH_INVALID),
+      static_cast<int>(authenticator.getNextAssertion(expired)));
+  TEST_ASSERT_EQUAL_size_t(0, expired.size());
+  util::Bytes stillExpired;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::NOT_ALLOWED),
+      static_cast<int>(authenticator.getNextAssertion(stillExpired)));
+  TEST_ASSERT_EQUAL_size_t(0, stillExpired.size());
+}
+
+void test_disconnect_cancel_clears_pending_private_keys(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  PendingAssertionProbe authenticator(crypto, store, ui);
+  authenticator.seedTwoKeys();
+  uint8_t* firstKey = const_cast<uint8_t*>(authenticator.keyAt(0).data());
+
+  // Mirrors FidoBle: onDisconnect() sets the flag on the BLE task, loop()
+  // consumes it on the main task and cancels the pending CTAP operation.
+  util::CancelFlag disconnect;
+  disconnect.request();
+  if (disconnect.consume()) {
+    authenticator.cancel();
+  }
+
+  TEST_ASSERT_EQUAL_size_t(0, authenticator.pendingCount());
+  for (size_t i = 0; i < 32; ++i) {
+    TEST_ASSERT_EQUAL_HEX8(0, firstKey[i]);
+  }
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_HEX8(
+      0x30, ctap::statusCode(authenticator.getNextAssertion(response)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
 }
 
 void test_pin_uv_token_expires_during_authentication_prompt(void) {
@@ -5704,7 +5740,8 @@ int main(int, char **) {
   RUN_TEST(test_clientpin_change_pin);
   RUN_TEST(test_makecredential_uv_with_verified_token);
   RUN_TEST(test_getassertion_uv_with_verified_token);
-  RUN_TEST(test_getnextassertion_drops_expired_uv);
+  RUN_TEST(test_getnextassertion_rejects_expired_uv);
+  RUN_TEST(test_disconnect_cancel_clears_pending_private_keys);
   RUN_TEST(test_reset_denied_keeps_state);
   RUN_TEST(test_clientpin_protocol_omitted_defaults_to_1);
   RUN_TEST(test_getassertion_failed_reauth_clears_pending);

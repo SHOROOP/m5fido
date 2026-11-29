@@ -209,8 +209,12 @@ ctap::Status Authenticator::getNextAssertion(util::Bytes& response) {
     return ctap::Status::NOT_ALLOWED;
   }
   if (pinUvVerified_ && !pinUvTokenValid()) {
+    // A prompt can outlast the 10 s token: signing now would claim UV that no
+    // longer exists. Drop the whole sequence instead of downgrading to UP.
     util::secureClear(pinUvAuthToken_);
     pinUvVerified_ = false;
+    clearPendingAssertions();
+    return ctap::Status::PIN_AUTH_INVALID;
   }
 
   const ctap::Status status = issuePendingAssertion(pendingIndex_, response);
