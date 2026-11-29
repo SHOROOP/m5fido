@@ -10,7 +10,9 @@
 namespace fido2 {
 namespace {
 
-constexpr uint32_t kPinUvTokenLifetimeMs = 10000;
+// Longer than the 30 s button prompt: a valid token must outlive the whole
+// user-action window, not just the request-to-prompt gap.
+constexpr uint32_t kPinUvTokenLifetimeMs = 60000;
 constexpr uint32_t kResetWindowMs = 10000;
 
 util::ByteSpan authSpanOf(const util::Bytes& bytes) {

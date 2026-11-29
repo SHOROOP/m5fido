@@ -1153,7 +1153,7 @@ class SlotWriteRecordingBackend : public storage::MemoryStorageBackend {
   }
 };
 
-void test_credentialstore_save_refuses_to_overwrite_orphan_slot(void) {
+void test_credentialstore_save_reuses_orphan_slot(void) {
   SlotWriteRecordingBackend backend;
   crypto::FakeCrypto fake;
   storage::CredentialStore store(fake, backend);
@@ -1167,17 +1167,21 @@ void test_credentialstore_save_refuses_to_overwrite_orphan_slot(void) {
   TEST_ASSERT_TRUE(backend.read("cred_0", before));
 
   // Simulate a lost count write: slot 0 holds a record but count says zero.
+  // That record was never exposed to a host, so the next save may reuse it.
   TEST_ASSERT_TRUE(backend.erase("cred_count"));
   const size_t writesBefore = backend.recordWrites;
   const util::Bytes keyB = patternedBytes(32, 32, 2);
   const util::Bytes idB = store.makeCredentialId(spanOf(keyB));
-  TEST_ASSERT_FALSE(
+  TEST_ASSERT_TRUE(
       store.save(sampleCredential(keyB, idB, "b.example", "bob")));
-  TEST_ASSERT_EQUAL_size_t(writesBefore, backend.recordWrites);
+  TEST_ASSERT_EQUAL_size_t(writesBefore + 1, backend.recordWrites);
 
   util::Bytes after;
   TEST_ASSERT_TRUE(backend.read("cred_0", after));
-  assertSameBytes(before, after);
+  TEST_ASSERT_TRUE(before != after);
+  storage::CredentialRecord loaded;
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idB), loaded));
+  TEST_ASSERT_FALSE(store.loadByCredentialId(spanOf(idA), loaded));
 }
 
 void test_credentialstore_save_uses_next_free_slot(void) {
@@ -2057,6 +2061,54 @@ ctap::MakeCredentialRequest baseMakeCredentialRequest() {
   request.algorithms.push_back(-7);
   request.up = true;
   return request;
+}
+
+class PinReadFailureBackend : public storage::MemoryStorageBackend {
+ public:
+  bool failPinRead = false;
+
+  bool read(const char* key, util::Bytes& value) const override {
+    if (failPinRead && key != nullptr && std::string(key) == "pin_hash") {
+      return false;
+    }
+    return storage::MemoryStorageBackend::read(key, value);
+  }
+};
+
+void test_pin_hash_read_failure_keeps_pin_enforcement(void) {
+  crypto::FakeCrypto fake;
+  PinReadFailureBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes pin = {0x31, 0x32, 0x33, 0x34};
+  TEST_ASSERT_TRUE(store.setPin(spanOf(pin)));
+  backend.failPinRead = true;
+
+  // A present but unreadable PIN hash must still count as a PIN. Otherwise
+  // UV requests are silently downgraded to button-only operations.
+  TEST_ASSERT_TRUE(store.pinSet());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(fake, store, ui);
+  ctap::MakeCredentialRequest request = baseMakeCredentialRequest();
+  request.uv = true;
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::PIN_REQUIRED),
+      static_cast<int>(authenticator.makeCredential(request, response)));
+  TEST_ASSERT_EQUAL_size_t(0, response.size());
+}
+
+void test_store_init_refuses_missing_secret_with_unreadable_pin(void) {
+  crypto::FakeCrypto fake;
+  PinReadFailureBackend backend;
+  TEST_ASSERT_TRUE(backend.write("dev_secret",
+                                 spanOf(patternedBytes(32, 14, 1))));
+  TEST_ASSERT_TRUE(backend.write("pin_hash", spanOf(util::Bytes(29, 0x11))));
+  TEST_ASSERT_TRUE(backend.erase("dev_secret"));
+  backend.failPinRead = true;
+
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_FALSE(store.init());
 }
 
 struct ParsedAttestation {
@@ -4088,8 +4140,8 @@ class ClockAuthenticator : public fido2::Authenticator {
   uint32_t now = 0;
 };
 
-// Advances the shared clock while a prompt waits, modelling a user who presses
-// the button long after the PIN/UV token was issued.
+// Advances the shared clock while a prompt waits, modelling a user who takes
+// 15 s before pressing the button inside the 30 s UI window.
 class PromptClockUi : public ui::FakeUi {
  public:
   uint32_t* clock = nullptr;
@@ -4097,7 +4149,7 @@ class PromptClockUi : public ui::FakeUi {
   ui::UiResult confirmRegistration(const std::string& rpId,
                                    const std::string& user) override {
     if (clock != nullptr) {
-      *clock += 10000;
+      *clock += 15000;
     }
     return ui::FakeUi::confirmRegistration(rpId, user);
   }
@@ -4105,7 +4157,7 @@ class PromptClockUi : public ui::FakeUi {
   ui::UiResult confirmAuthentication(const std::string& rpId,
                                      const std::string& user) override {
     if (clock != nullptr) {
-      *clock += 10000;
+      *clock += 15000;
     }
     return ui::FakeUi::confirmAuthentication(rpId, user);
   }
@@ -4134,7 +4186,7 @@ void test_store_init_refuses_missing_secret_with_existing_data(void) {
   TEST_ASSERT_FALSE(pinStore.init());
 }
 
-void test_pin_uv_token_expires_after_10s(void) {
+void test_pin_uv_token_expires_after_60s(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
   storage::CredentialStore store(crypto, backend);
@@ -4152,12 +4204,12 @@ void test_pin_uv_token_expires_after_10s(void) {
       authenticate(crypto, spanOf(token), spanOf(request.clientDataHash));
   util::Bytes response;
 
-  authenticator.now = 9999;
+  authenticator.now = 59999;
   TEST_ASSERT_EQUAL_INT(
       static_cast<int>(ctap::Status::OK),
       static_cast<int>(authenticator.makeCredential(request, response)));
 
-  authenticator.now = 19999;
+  authenticator.now = 119999;
   response.clear();
   TEST_ASSERT_EQUAL_INT(
       static_cast<int>(ctap::Status::PIN_AUTH_INVALID),
@@ -4165,7 +4217,7 @@ void test_pin_uv_token_expires_after_10s(void) {
   TEST_ASSERT_EQUAL_size_t(0, response.size());
 }
 
-void test_pin_uv_token_expires_during_registration_prompt(void) {
+void test_token_survives_15s_registration_prompt(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
   storage::CredentialStore store(crypto, backend);
@@ -4184,10 +4236,12 @@ void test_pin_uv_token_expires_during_registration_prompt(void) {
       authenticate(crypto, spanOf(token), spanOf(request.clientDataHash));
   util::Bytes response;
   TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::PIN_AUTH_INVALID),
+      static_cast<int>(ctap::Status::OK),
       static_cast<int>(authenticator.makeCredential(request, response)));
-  TEST_ASSERT_EQUAL_size_t(0, response.size());
-  assertNoCredentials(store);
+  TEST_ASSERT_TRUE(response.size() > 0);
+  std::vector<storage::CredentialSummary> listed;
+  TEST_ASSERT_TRUE(store.listCredentials(listed));
+  TEST_ASSERT_EQUAL_size_t(1, listed.size());
 }
 
 void test_clientpin_get_retries(void) {
@@ -4848,9 +4902,9 @@ void test_getnextassertion_rejects_expired_uv(void) {
   TEST_ASSERT_TRUE((parseAssertionAuthData(parseAssertion(first).authData).flags &
                     0x04) != 0);
 
-  // The token is 10 s old: issuing another assertion without UV would falsely
+  // The token is 60 s old: issuing another assertion without UV would falsely
   // claim a verification the host no longer has. Fail closed instead.
-  authenticator.now = 10000;
+  authenticator.now = 60000;
   util::Bytes expired;
   TEST_ASSERT_EQUAL_INT(
       static_cast<int>(ctap::Status::PIN_AUTH_INVALID),
@@ -4895,7 +4949,7 @@ void test_disconnect_cancel_clears_pending_private_keys(void) {
   TEST_ASSERT_EQUAL_size_t(0, response.size());
 }
 
-void test_pin_uv_token_expires_during_authentication_prompt(void) {
+void test_token_survives_15s_authentication_prompt(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
   storage::CredentialStore store(crypto, backend);
@@ -4921,13 +4975,16 @@ void test_pin_uv_token_expires_during_authentication_prompt(void) {
       authenticate(crypto, spanOf(token), spanOf(request.clientDataHash));
   util::Bytes response;
   TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::PIN_AUTH_INVALID),
+      static_cast<int>(ctap::Status::OK),
       static_cast<int>(authenticator.getAssertion(request, response)));
-  TEST_ASSERT_EQUAL_size_t(0, response.size());
+  TEST_ASSERT_TRUE(response.size() > 0);
+  const ParsedAssertion parsed = parseAssertion(response);
+  TEST_ASSERT_TRUE(
+      (parseAssertionAuthData(parsed.authData).flags & 0x04) != 0);
 
   storage::CredentialRecord record;
   TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(id), record));
-  TEST_ASSERT_EQUAL_UINT32(7, record.signCount);
+  TEST_ASSERT_EQUAL_UINT32(8, record.signCount);
 }
 
 void test_reset_denied_keeps_state(void) {
@@ -6121,7 +6178,7 @@ int main(int, char **) {
   RUN_TEST(test_store_failed_count_read_does_not_overwrite_credentials);
   RUN_TEST(test_credentialstore_rejects_oversized_count_without_touching_slots);
   RUN_TEST(test_credentialstore_rejects_short_count_value);
-  RUN_TEST(test_credentialstore_save_refuses_to_overwrite_orphan_slot);
+  RUN_TEST(test_credentialstore_save_reuses_orphan_slot);
   RUN_TEST(test_credentialstore_save_uses_next_free_slot);
   RUN_TEST(test_credentialstore_erase_one_survives_write_failure);
   RUN_TEST(test_credentialstore_erase_one_failed_erase_hides_orphan);
@@ -6181,9 +6238,11 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_failure_preserves_counter_and_pending);
   RUN_TEST(test_getassertion_user_selected_reflects_selection);
   RUN_TEST(test_store_init_refuses_missing_secret_with_existing_data);
-  RUN_TEST(test_pin_uv_token_expires_after_10s);
-  RUN_TEST(test_pin_uv_token_expires_during_registration_prompt);
-  RUN_TEST(test_pin_uv_token_expires_during_authentication_prompt);
+  RUN_TEST(test_pin_uv_token_expires_after_60s);
+  RUN_TEST(test_token_survives_15s_registration_prompt);
+  RUN_TEST(test_token_survives_15s_authentication_prompt);
+  RUN_TEST(test_pin_hash_read_failure_keeps_pin_enforcement);
+  RUN_TEST(test_store_init_refuses_missing_secret_with_unreadable_pin);
   RUN_TEST(test_clientpin_get_retries);
   RUN_TEST(test_clientpin_requires_local_confirmation);
   RUN_TEST(test_clientpin_get_uv_retries);

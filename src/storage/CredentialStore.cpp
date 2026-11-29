@@ -389,10 +389,11 @@ bool CredentialStore::save(const CredentialRecord& record) {
     return false;
   }
   uint32_t total = 0;
-  if (!count(total) || total >= kMaxCredentials ||
-      backend_.exists(recordKey(total).c_str())) {
+  if (!count(total) || total >= kMaxCredentials) {
     return false;
   }
+  // A slot past the count was never exposed to a host; overwriting it clears
+  // orphans left by an interrupted erase or count write.
   if (!writeRecord(total, record)) {
     return false;
   }
@@ -692,6 +693,11 @@ bool CredentialStore::verifyPinHash(util::ByteSpan suppliedHash, bool prefix) {
 }
 
 bool CredentialStore::pinSet() const {
+  // Existence is authoritative: a present but unreadable hash means PIN is
+  // set, so UV stays enforced instead of silently falling back to button-only.
+  if (backend_.exists(kPinKey)) {
+    return true;
+  }
   util::Bytes blob;
   return backend_.read(kPinKey, blob) && !blob.empty();
 }

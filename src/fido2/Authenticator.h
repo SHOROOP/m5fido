@@ -94,7 +94,7 @@ class Authenticator {
   // PIN/UV auth protocol 1, subcommand 0x05: constant-time verification of
   // authenticate(pinUvAuthToken, clientDataHash) with no state mutation.
   bool verifyPinUvAuthParam(util::ByteSpan param, util::ByteSpan clientDataHash);
-  // PIN/UV token younger than 10 s (wrap-safe) and still present.
+  // PIN/UV token younger than 60 s (wrap-safe) and still present.
   bool pinUvTokenValid() const;
   // A button prompt can outlast the token; re-check before asserting UV.
   ctap::Status ensureFreshPinUvToken(bool verified);
