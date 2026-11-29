@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 #include "../util/Bytes.h"
+#include "FidoFraming.h"
 
 namespace fido2 {
 class Authenticator;
@@ -23,6 +25,17 @@ constexpr uint32_t kFidoGattPermissions = (1u << 1) | (1u << 5);
 // alone instead of requiring a display/keyboard the device does not have.
 constexpr uint32_t kFidoPairingEncryptionLevel = 1;
 constexpr uint8_t kFidoPairingAuthMode = 0x09;
+
+constexpr size_t kDefaultFragmentSize = 20;  // ATT_MTU 23 minus 3 bytes.
+constexpr uint16_t kDefaultAttMtu = 23;
+constexpr uint16_t kRequestedMtu = 517;  // 514-byte ATT payload, > 512.
+
+inline size_t fragmentSizeForMtu(uint16_t mtu) {
+  const size_t payload =
+      mtu > 3 ? static_cast<size_t>(mtu - 3) : kDefaultFragmentSize;
+  return std::max(kDefaultFragmentSize,
+                  std::min(payload, CONTROL_POINT_LENGTH));
+}
 
 // FIDO2 CTAP2-over-BLE GATT transport. All BLE/Arduino types live behind the
 // opaque Impl in FidoBle.cpp so this header (and main.cpp) stay Arduino-light.

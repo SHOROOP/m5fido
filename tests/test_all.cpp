@@ -5256,6 +5256,13 @@ void test_fidoble_pairing_requests_encryption_without_mitm(void) {
   TEST_ASSERT_EQUAL_UINT8(0x01, fido_ble::kFidoPairingAuthMode & 0x01);  // bond
 }
 
+void test_fidoble_fragment_size_from_mtu(void) {
+  TEST_ASSERT_EQUAL_size_t(20, fido_ble::fragmentSizeForMtu(3));
+  TEST_ASSERT_EQUAL_size_t(20, fido_ble::fragmentSizeForMtu(23));
+  TEST_ASSERT_EQUAL_size_t(512, fido_ble::fragmentSizeForMtu(517));
+  TEST_ASSERT_EQUAL_size_t(512, fido_ble::fragmentSizeForMtu(999));
+}
+
 void test_ctap_is_cancel_request_both_encodings(void) {
   const util::Bytes prefixed = {0x03, 0xA0};
   TEST_ASSERT_TRUE(ctap::isCancelRequest(spanOf(prefixed)));
@@ -6105,5 +6112,6 @@ int main(int, char **) {
   RUN_TEST(test_fidoble_consume_cancel_request_is_bool);
   RUN_TEST(test_fidoble_fido_characteristics_require_encryption);
   RUN_TEST(test_fidoble_pairing_requests_encryption_without_mitm);
+  RUN_TEST(test_fidoble_fragment_size_from_mtu);
   return UNITY_END();
 }

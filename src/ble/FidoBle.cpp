@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
-#include <map>
 #include <mutex>
 #include <queue>
 #include <string>
@@ -36,8 +35,6 @@ constexpr char kLengthUuid[] = "F1D0FFF3-DEAA-ECEE-B42F-C9BA7ED623BB";
 constexpr char kRevisionUuid[] = "F1D0FFF4-DEAA-ECEE-B42F-C9BA7ED623BB";
 
 constexpr size_t kMaxQueuedRequests = 4;
-constexpr size_t kDefaultFragmentSize = 20;  // ATT_MTU 23 minus 3 bytes.
-constexpr uint16_t kRequestedMtu = 517;      // 514-byte ATT payload, > 512.
 
 struct Request {
   uint8_t cmd;
@@ -73,6 +70,7 @@ struct FidoBle::Impl {
   // no CTAP request is accepted from a peer without a stored bond.
   esp_bd_addr_t connectedPeer;
   bool peerConnected;
+  uint16_t cachedMtu_ = kDefaultAttMtu;
 
   // Guards the assembler, the request queue and the keepalive state. BLE
   // callbacks only touch these fields; CTAP work happens in loop().
@@ -94,9 +92,19 @@ struct FidoBle::Impl {
     if (param == nullptr) {
       return;
     }
+    std::lock_guard<std::mutex> lock(stateMutex);
     std::memcpy(connectedPeer, param->connect.remote_bda,
                 sizeof(connectedPeer));
     peerConnected = true;
+    cachedMtu_ = kDefaultAttMtu;
+  }
+
+  void onMtuChanged(esp_ble_gatts_cb_param_t* param) {
+    if (param == nullptr) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(stateMutex);
+    cachedMtu_ = param->mtu.mtu;
   }
 
   bool peerIsBonded() const {
@@ -184,6 +192,7 @@ struct FidoBle::Impl {
     keepaliveActive = false;
     restartAdvertising = true;
     peerConnected = false;
+    cachedMtu_ = kDefaultAttMtu;
     std::memset(connectedPeer, 0, sizeof(connectedPeer));
     hostCancel.request();
     disconnectCancel.store(true);
@@ -191,16 +200,9 @@ struct FidoBle::Impl {
 
   // Fragment size must fit the peer's negotiated ATT_MTU; otherwise the ESP32
   // GATT stack would emit an over-long notification.
-  size_t fragmentSize() const {
-    size_t size = kDefaultFragmentSize;
-    const std::map<uint16_t, conn_status_t> peers = server->getPeerDevices(false);
-    for (std::map<uint16_t, conn_status_t>::const_iterator it = peers.begin();
-         it != peers.end(); ++it) {
-      size = it->second.mtu > 3 ? it->second.mtu - 3 : kDefaultFragmentSize;
-      break;
-    }
-    size = std::min(size, CONTROL_POINT_LENGTH);
-    return std::max(size, kDefaultFragmentSize);
+  size_t fragmentSize() {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    return fragmentSizeForMtu(cachedMtu_);
   }
 };
 
@@ -212,6 +214,9 @@ class ServerCallbacks : public BLEServerCallbacks {
 
   void onConnect(BLEServer*, esp_ble_gatts_cb_param_t* param) override {
     impl_.onConnect(param);
+  }
+  void onMtuChanged(BLEServer*, esp_ble_gatts_cb_param_t* param) override {
+    impl_.onMtuChanged(param);
   }
   void onDisconnect(BLEServer*) override { impl_.onDisconnect(); }
 
@@ -234,10 +239,9 @@ class ControlPointCallbacks : public BLECharacteristicCallbacks {
   FidoBle::Impl& impl_;
 };
 
-// BLE pairing is requested at MITM encryption level. Until Task 11 adds a
-// passkey screen the device has no usable display/input for numeric comparison,
-// so the IO capability is "no input/no output" (Just Works). No passkey, PIN or
-// key material is logged here.
+// Pairing is encrypted-only (no MITM): the device has no passkey UI, so the
+// IO capability is "no input/no output". No passkey, PIN or key material is
+// logged here.
 class SecurityCallbacks : public BLESecurityCallbacks {
  public:
   explicit SecurityCallbacks(FidoBle::Impl& impl) : impl_(impl) {}
