@@ -102,6 +102,9 @@ class SettingsMenu {
   State state_ = State::Closed;
   size_t cursor_ = 0;
   std::vector<AccountEntry> entries_;
+  // True only after refreshAccounts() succeeded in the current menu session;
+  // gates the destructive delete-all action.
+  bool accountsFresh_ = false;
   uint32_t confirmSlot_ = 0;
   std::string confirmLabel_;
   Orientation orientation_ = kDefaultOrientation;

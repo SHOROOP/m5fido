@@ -113,6 +113,7 @@ void SettingsMenu::open() {
   state_ = State::Root;
   cursor_ = 0;
   entries_.clear();
+  accountsFresh_ = false;
   orientation_ = settings_->load();
   clearNotice();
 }
@@ -120,6 +121,7 @@ void SettingsMenu::open() {
 void SettingsMenu::close() {
   state_ = State::Closed;
   cursor_ = 0;
+  accountsFresh_ = false;
   clearNotice();
 }
 
@@ -146,8 +148,9 @@ size_t SettingsMenu::itemCount() const {
 void SettingsMenu::enterRoot(size_t selected) {
   state_ = State::Root;
   cursor_ = selected;
-  // Keep the last account snapshot: a later list() failure must not erase what
-  // the user already saw in this menu session.
+  // Keep the snapshot, but not its freshness: leaving Accounts invalidates the
+  // delete-all gate until a successful list in this visit.
+  accountsFresh_ = false;
 }
 
 bool SettingsMenu::refreshAccounts() {
@@ -256,7 +259,8 @@ void SettingsMenu::activate() {
       } else {
         state_ = State::Accounts;
         cursor_ = 0;
-        if (!refreshAccounts()) {
+        accountsFresh_ = refreshAccounts();
+        if (!accountsFresh_) {
           setNotice("List failed");
         }
       }
@@ -287,7 +291,7 @@ void SettingsMenu::activate() {
       return;
     case State::ConfirmOne: {
       const bool erased = accounts_ != nullptr && accounts_->erase(confirmSlot_);
-      refreshAccounts();
+      accountsFresh_ = refreshAccounts();
       state_ = State::Accounts;
       if (cursor_ >= itemCount() && cursor_ > 0) {
         --cursor_;
@@ -296,8 +300,13 @@ void SettingsMenu::activate() {
       return;
     }
     case State::ConfirmAll: {
+      if (!accountsFresh_) {
+        state_ = State::Accounts;
+        setNotice("List failed");
+        return;
+      }
       const bool erased = accounts_ != nullptr && accounts_->eraseAll();
-      refreshAccounts();
+      accountsFresh_ = refreshAccounts();
       state_ = State::Accounts;
       cursor_ = 0;
       setNotice(erased ? "Deleted" : "Delete failed");

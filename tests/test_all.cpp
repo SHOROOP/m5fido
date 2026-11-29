@@ -5579,6 +5579,60 @@ void test_settings_menu_list_failure_keeps_entries_and_notices(void) {
   TEST_ASSERT_EQUAL_UINT32(7, accounts.erasedSlot);
 }
 
+void test_settings_menu_confirm_all_needs_fresh_list(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  RecordingAccountManager accounts;
+  settings::AccountEntry entry;
+  entry.slot = 4;
+  entry.rpId = "a.example";
+  entry.userName = "alice";
+  accounts.entries.push_back(entry);
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+
+  menu.open();
+  accounts.listOk = false;
+  menu.next();
+  menu.next();
+  menu.activate();  // Accounts, but the list failed.
+  TEST_ASSERT_EQUAL_STRING("List failed", menu.view().notice.c_str());
+  menu.activate();  // Only the delete-all row remains after the failed list.
+  TEST_ASSERT_EQUAL_STRING("Delete stored accounts only?",
+                           menu.view().title.c_str());
+  menu.activate();
+  TEST_ASSERT_EQUAL_INT(0, accounts.eraseAllCalls);
+  TEST_ASSERT_EQUAL_STRING("Accounts", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_STRING("List failed", menu.view().notice.c_str());
+
+  // A later successful refresh in the same session re-enables the gate.
+  menu.previous();  // Back to Root; the failed list left only the delete row.
+  accounts.listOk = true;
+  menu.activate();  // Accounts, list succeeds now.
+  TEST_ASSERT_EQUAL_STRING("Accounts", menu.view().title.c_str());
+  TEST_ASSERT_EQUAL_STRING("", menu.view().notice.c_str());
+  menu.next();
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Delete stored accounts only?",
+                           menu.view().title.c_str());
+  menu.activate();
+  TEST_ASSERT_EQUAL_INT(1, accounts.eraseAllCalls);
+  TEST_ASSERT_EQUAL_STRING("Deleted", menu.view().notice.c_str());
+
+  // Reopening resets the gate: a stale success must not authorize erasure.
+  menu.close();
+  accounts.listOk = false;
+  menu.open();
+  menu.next();
+  menu.next();
+  menu.activate();
+  menu.activate();
+  menu.activate();
+  TEST_ASSERT_EQUAL_INT(1, accounts.eraseAllCalls);
+  TEST_ASSERT_EQUAL_STRING("List failed", menu.view().notice.c_str());
+}
+
 void test_settings_hold_gate_blocks_hold_started_in_ctap(void) {
   TEST_ASSERT_FALSE(ui::settingsHoldAllowed(true, true, false, true, true));
   TEST_ASSERT_FALSE(ui::settingsHoldAllowed(true, true, false, true, false));
@@ -5780,6 +5834,7 @@ int main(int, char **) {
   RUN_TEST(test_settings_menu_view_flags_in_all_states);
   RUN_TEST(test_settings_menu_orientation_preselects_current);
   RUN_TEST(test_settings_menu_list_failure_keeps_entries_and_notices);
+  RUN_TEST(test_settings_menu_confirm_all_needs_fresh_list);
   RUN_TEST(test_settings_hold_gate_blocks_hold_started_in_ctap);
   RUN_TEST(test_prompt_cue_gate_one_cue_per_ceremony);
   RUN_TEST(test_menu_row_clipping_to_width);
