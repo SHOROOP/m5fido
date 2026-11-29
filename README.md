@@ -75,7 +75,9 @@ it destroys the device secret, PIN state, credentials and BLE bonds.
 2. In Windows: **Settings → Bluetooth & devices → Add device → Bluetooth**, then
    select **M5Stick FIDO2**. On Android: **Settings → Connected devices → Pair
    new device**. Pairing is *just-works* (no numeric comparison), but the BLE
-   link is encrypted and the bond is stored.
+   link is encrypted and the bond is stored. Do the **first pairing in a private
+   place**: anyone within BLE range can become a bonded peer. Every operation still
+   requires a button press on the device.
 3. Pair **before** the first WebAuthn request: browsers require a bonded link for
    CTAP commands.
 
