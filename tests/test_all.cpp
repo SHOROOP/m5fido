@@ -1046,6 +1046,73 @@ void test_credentialstore_rejects_short_count_value(void) {
   TEST_ASSERT_EQUAL_size_t(0, backend.slotReads);
 }
 
+class SlotWriteRecordingBackend : public storage::MemoryStorageBackend {
+ public:
+  size_t recordWrites = 0;
+
+  bool write(const char* key, util::ByteSpan value) override {
+    const std::string name(key);
+    if (name.rfind("cred_", 0) == 0 && name != "cred_count") {
+      ++recordWrites;
+    }
+    return storage::MemoryStorageBackend::write(key, value);
+  }
+};
+
+void test_credentialstore_save_refuses_to_overwrite_orphan_slot(void) {
+  SlotWriteRecordingBackend backend;
+  crypto::FakeCrypto fake;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes keyA = patternedBytes(32, 32, 1);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA));
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(keyA, idA, "a.example", "alice")));
+  util::Bytes before;
+  TEST_ASSERT_TRUE(backend.read("cred_0", before));
+
+  // Simulate a lost count write: slot 0 holds a record but count says zero.
+  TEST_ASSERT_TRUE(backend.erase("cred_count"));
+  const size_t writesBefore = backend.recordWrites;
+  const util::Bytes keyB = patternedBytes(32, 32, 2);
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB));
+  TEST_ASSERT_FALSE(
+      store.save(sampleCredential(keyB, idB, "b.example", "bob")));
+  TEST_ASSERT_EQUAL_size_t(writesBefore, backend.recordWrites);
+
+  util::Bytes after;
+  TEST_ASSERT_TRUE(backend.read("cred_0", after));
+  assertSameBytes(before, after);
+}
+
+void test_credentialstore_save_uses_next_free_slot(void) {
+  SlotWriteRecordingBackend backend;
+  crypto::FakeCrypto fake;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  for (uint32_t i = 1; i <= 2; ++i) {
+    const util::Bytes key = patternedBytes(32, 33, i);
+    const util::Bytes id = store.makeCredentialId(spanOf(key));
+    TEST_ASSERT_TRUE(store.save(sampleCredential(
+        key, id, "example.com", "user" + std::to_string(i))));
+  }
+  util::Bytes slot0Before;
+  TEST_ASSERT_TRUE(backend.read("cred_0", slot0Before));
+
+  const size_t writesBefore = backend.recordWrites;
+  const util::Bytes keyC = patternedBytes(32, 33, 3);
+  const util::Bytes idC = store.makeCredentialId(spanOf(keyC));
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(keyC, idC, "example.com", "user3")));
+  TEST_ASSERT_EQUAL_size_t(writesBefore + 1, backend.recordWrites);
+  TEST_ASSERT_TRUE(backend.exists("cred_2"));
+  util::Bytes slot0After;
+  TEST_ASSERT_TRUE(backend.read("cred_0", slot0After));
+  assertSameBytes(slot0Before, slot0After);
+}
+
 class CredentialWriteFailureBackend : public storage::MemoryStorageBackend {
  public:
   bool rejectCred1 = false;
@@ -5435,6 +5502,8 @@ int main(int, char **) {
   RUN_TEST(test_store_failed_count_read_does_not_overwrite_credentials);
   RUN_TEST(test_credentialstore_rejects_oversized_count_without_touching_slots);
   RUN_TEST(test_credentialstore_rejects_short_count_value);
+  RUN_TEST(test_credentialstore_save_refuses_to_overwrite_orphan_slot);
+  RUN_TEST(test_credentialstore_save_uses_next_free_slot);
   RUN_TEST(test_credentialstore_erase_one_survives_write_failure);
   RUN_TEST(test_credentialstore_erase_all_preserves_pin_and_secret);
   RUN_TEST(test_credentialstore_list_skips_corrupt_record);

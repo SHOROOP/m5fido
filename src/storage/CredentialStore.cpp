@@ -389,7 +389,8 @@ bool CredentialStore::save(const CredentialRecord& record) {
     return false;
   }
   uint32_t total = 0;
-  if (!count(total) || total >= kMaxCredentials) {
+  if (!count(total) || total >= kMaxCredentials ||
+      backend_.exists(recordKey(total).c_str())) {
     return false;
   }
   if (!writeRecord(total, record)) {
