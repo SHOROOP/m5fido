@@ -178,7 +178,7 @@ ctap::Status Authenticator::getAssertion(
   // Multiple accounts for one RP are offered to the user once. Only an explicit
   // in-range choice issues an assertion: telling the host that more assertions
   // follow would make it call getNextAssertion for every other account and ask
-  // for another button press each time. Any negative result ends the command.
+  // for another button press each time. Any invalid result ends the command.
   const size_t total = pendingAssertions_.size();
   if (total > 1) {
     std::vector<std::string> names;
@@ -216,9 +216,9 @@ ctap::Status Authenticator::getAssertion(
       clearPendingAssertions();
       return status;
     }
-    if (selection >= 0 && static_cast<size_t>(selection) < total) {
-      // Any non-negative in-range return is an actual selection (0 means the
-      // first listed account); a negative return means no choice was made.
+    if (static_cast<size_t>(selection) < total) {
+      // Any in-range return is an actual selection (0 means the first listed
+      // account); an out-of-range return is not a choice.
       pendingUserSelected_ = true;
       if (selection > 0) {
         std::rotate(pendingAssertions_.begin(),
@@ -227,6 +227,9 @@ ctap::Status Authenticator::getAssertion(
       }
       wipePendingAssertionsFrom(1);
       pendingAssertions_.resize(1);
+    } else {
+      clearPendingAssertions();
+      return ctap::Status::OPERATION_DENIED;
     }
   }
 

@@ -3416,6 +3416,22 @@ void test_getassertion_picker_timeout_aborts(void) {
       static_cast<int>(unknown.getAssertion(request, unknownResponse)));
   TEST_ASSERT_EQUAL_size_t(0, unknownResponse.size());
   TEST_ASSERT_EQUAL_INT(1, unknownUi.calls);
+
+  ui::FakeUi outOfRangeUi;
+  outOfRangeUi.selection = 99;
+  fido2::Authenticator outOfRange(crypto, store, outOfRangeUi);
+  util::Bytes outOfRangeResponse;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OPERATION_DENIED),
+      static_cast<int>(
+          outOfRange.getAssertion(request, outOfRangeResponse)));
+  TEST_ASSERT_EQUAL_size_t(0, outOfRangeResponse.size());
+  TEST_ASSERT_EQUAL_INT(1, outOfRangeUi.calls);
+  util::Bytes outOfRangeNext;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::NOT_ALLOWED),
+      static_cast<int>(outOfRange.getNextAssertion(outOfRangeNext)));
+  TEST_ASSERT_EQUAL_size_t(0, outOfRangeNext.size());
 }
 
 void test_account_picker_labels_distinguish_same_name(void) {
