@@ -76,17 +76,18 @@ ctap::Status Authenticator::checkPinUvAuth(const util::Bytes& param,
                                             util::ByteSpan clientDataHash,
                                             bool uvRequested, bool& verified) {
   verified = false;
-  // Backwards compatibility with the pre-PIN behaviour: without a PIN set, a
-  // client-supplied pinUvAuthParam is ignored and UV is never asserted.
-  if (!store_.pinSet()) {
-    return ctap::Status::OK;
-  }
-  if (param.empty()) {
-    return uvRequested ? ctap::Status::PIN_REQUIRED : ctap::Status::OK;
-  }
   // 0 means the CTAP 2.0 default (protocol 1); any other value is unsupported.
   if (protocol != 0 && protocol != 1) {
     return ctap::Status::INVALID_PARAMETER;
+  }
+  // Without a PIN there is no way to satisfy a UV request. A client-supplied
+  // pinUvAuthParam stays ignored for the pre-PIN behaviour, but UV must not be
+  // requested at all and no prompt may be shown.
+  if (!store_.pinSet()) {
+    return uvRequested ? ctap::Status::PIN_REQUIRED : ctap::Status::OK;
+  }
+  if (param.empty()) {
+    return uvRequested ? ctap::Status::PIN_REQUIRED : ctap::Status::OK;
   }
   if (!pinUvAuthToken_.empty() && !pinUvTokenValid()) {
     util::secureClear(pinUvAuthToken_);

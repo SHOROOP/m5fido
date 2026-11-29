@@ -2537,7 +2537,7 @@ void test_makecredential_resident(void) {
 
   ctap::MakeCredentialRequest request = baseMakeCredentialRequest();
   request.rk = true;
-  request.uv = true;
+  request.uv = false;
 
   util::Bytes response;
   TEST_ASSERT_EQUAL_INT(
@@ -2563,8 +2563,7 @@ void test_makecredential_resident(void) {
   assertSameBytes(crypto.sha256(textSpan("example.com")), data.rpIdHash);
   TEST_ASSERT_TRUE((data.flags & 0x40) != 0);  // AT: attested credential data.
   TEST_ASSERT_TRUE((data.flags & 0x01) != 0);  // UP.
-  // request.uv=true is unverified: UV must stay clear until Task 9 validates
-  // a PIN/UV token. Asserting UV here would be a false security claim.
+  // No PIN is set and no token was verified, so UV must stay clear.
   TEST_ASSERT_EQUAL_UINT8(0, data.flags & 0x04);
   TEST_ASSERT_EQUAL_UINT32(0, data.signCount);
   TEST_ASSERT_EQUAL_UINT8_ARRAY(kExpectedAaguid, data.aaguid.data(), 16);
@@ -2595,7 +2594,7 @@ void test_makecredential_resident(void) {
   assertSameBytes(request.userId, records[0].userId);
 }
 
-void test_makecredential_uv_bit_stays_clear_without_verification(void) {
+void test_makecredential_unverified_param_without_pin_is_rejected(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
   storage::CredentialStore store(crypto, backend);
@@ -2603,8 +2602,8 @@ void test_makecredential_uv_bit_stays_clear_without_verification(void) {
   ui::FakeUi ui;
   fido2::Authenticator authenticator(crypto, store, ui);
 
-  // The client asks for UV and supplies a pinUvAuthParam, but Task 9 has not
-  // verified any PIN token yet: the authenticator must not assert UV.
+  // A client asking for UV with an unverifiable param must be rejected before
+  // any UI prompt instead of silently proceeding with UV clear.
   ctap::MakeCredentialRequest request = baseMakeCredentialRequest();
   request.uv = true;
   request.pinUvAuthParam = util::Bytes{0x01, 0x02, 0x03, 0x04};
@@ -2612,13 +2611,35 @@ void test_makecredential_uv_bit_stays_clear_without_verification(void) {
 
   util::Bytes response;
   TEST_ASSERT_EQUAL_INT(
-      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(ctap::Status::PIN_REQUIRED),
       static_cast<int>(authenticator.makeCredential(request, response)));
-  const ParsedAttestation att = parseAttestation(response);
-  const ParsedAuthData data = parseAuthData(att.authData);
-  TEST_ASSERT_TRUE((data.flags & 0x01) != 0);  // UP after UI approval.
-  TEST_ASSERT_TRUE((data.flags & 0x40) != 0);  // AT.
-  TEST_ASSERT_EQUAL_UINT8(0, data.flags & 0x04);  // UV stays clear.
+  TEST_ASSERT_EQUAL_INT(0, ui.calls);
+  TEST_ASSERT_TRUE(response.empty());
+}
+
+void test_makecredential_uv_without_pin_is_rejected(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+
+  ctap::MakeCredentialRequest request = baseMakeCredentialRequest();
+  request.uv = true;
+  request.pinUvAuthProtocol = 1;
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::PIN_REQUIRED),
+      static_cast<int>(authenticator.makeCredential(request, response)));
+  TEST_ASSERT_EQUAL_INT(0, ui.calls);
+  TEST_ASSERT_TRUE(response.empty());
+
+  request.uv = false;
+  request.pinUvAuthProtocol = 99;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::INVALID_PARAMETER),
+      static_cast<int>(authenticator.makeCredential(request, response)));
 }
 
 void test_makecredential_always_resident(void) {
@@ -6010,7 +6031,8 @@ int main(int, char **) {
   RUN_TEST(test_dispatch_rejects_oversized_credential_id_in_list);
   RUN_TEST(test_dispatch_rejects_deep_key_agreement);
   RUN_TEST(test_makecredential_resident);
-  RUN_TEST(test_makecredential_uv_bit_stays_clear_without_verification);
+  RUN_TEST(test_makecredential_unverified_param_without_pin_is_rejected);
+  RUN_TEST(test_makecredential_uv_without_pin_is_rejected);
   RUN_TEST(test_makecredential_always_resident);
   RUN_TEST(test_makecredential_exclude_list);
   RUN_TEST(test_makecredential_unsupported_alg);
