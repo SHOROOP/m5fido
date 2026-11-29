@@ -28,13 +28,16 @@ M5StickC Plus 2 и опубликовать его в GitHub Release вмест�
   `pip install platformio`. На Linux нативные тесты не требуют MinGW-w64.
 - `actions/checkout` с `fetch-depth: 0`: без полной истории нельзя найти
   предыдущий тег и построить ченджлог.
+- Версии действий должны работать на Node 24: GitHub удалил Node 20 с раннеров
+  23.09.2026, поэтому прежние мажоры checkout, setup-python и
+  action-gh-release непригодны.
 - Для первого тега предыдущего тега нет — ченджлогом становится весь список
   коммитов от корня репозитория.
 
 ## Рассмотренные подходы
 
 1. **Один workflow, ченджлог из `git log` (выбран).** Checkout → PlatformIO →
-   native-тесты → сборка → генерация текста коммитов → `softprops/action-gh-release@v2`
+   native-тесты → сборка → генерация текста коммитов → `softprops/action-gh-release@v3`
    с `body_path` и `files`. Детерминированный ченджлог без PR, минимальная
    инфраструктура, флаг публикации при красных тестах. Минус: список коммитов,
    а не сгруппированные PR-заметки.
@@ -51,8 +54,8 @@ M5StickC Plus 2 и опубликовать его в GitHub Release вмест�
 Файл: `.github/workflows/release.yml`, единственный job `release` на `ubuntu-latest`.
 
 1. `on.push.tags: ['v*']`.
-2. `actions/checkout@v4` с `fetch-depth: 0`.
-3. `actions/setup-python@v5`, `python-version: '3.x'`, затем
+2. `actions/checkout@v7` с `fetch-depth: 0`.
+3. `actions/setup-python@v7`, `python-version: '3.x'`, затем
    `python -m pip install platformio`.
 4. `python -m platformio test -e native`.
 5. `python -m platformio run -e m5stack-stickc-plus2`.
@@ -62,7 +65,7 @@ M5StickC Plus 2 и опубликовать его в GitHub Release вмест�
    вместо пустого списка — `"Initial release"`.
 7. Переименовать ассет:
    `cp .pio/build/m5stack-stickc-plus2/firmware.bin m5stick-fido-${GITHUB_REF_NAME}.bin`.
-8. `softprops/action-gh-release@v2`: `body_path: release-notes.md`,
+8. `softprops/action-gh-release@v3`: `body_path: release-notes.md`,
    `files: m5stick-fido-*.bin`, `fail_on_unmatched_files: true`; на уровне job-а
    `permissions: contents: write`.
 

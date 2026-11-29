@@ -4,9 +4,9 @@
 
 **Goal:** При пуше тега `v*` GitHub Actions собирает `firmware.bin` и публикует его в GitHub Release с ченджлогом из коммитов.
 
-**Architecture:** Один workflow на `ubuntu-latest` с последовательными шагами: checkout с полной историей → PlatformIO → native-тесты → сборка прошивки → генерация ченджлога → публикация релиза через `softprops/action-gh-release@v2`. Никаких изменений в коде прошивки или `platformio.ini`.
+**Architecture:** Один workflow на `ubuntu-latest` с последовательными шагами: checkout с полной историей → PlatformIO → native-тесты → сборка прошивки → генерация ченджлога → публикация релиза через `softprops/action-gh-release@v3`. Никаких изменений в коде прошивки или `platformio.ini`.
 
-**Tech Stack:** GitHub Actions, Ubuntu runner, Python 3.x, PlatformIO 6.x, `softprops/action-gh-release@v2`, bash inside `run:`.
+**Tech Stack:** GitHub Actions, Ubuntu runner, Python 3.x, PlatformIO 6.x, `softprops/action-gh-release@v3`, bash inside `run:`.
 
 **Spec:** `docs/superpowers/specs/2026-11-29-tag-release-ci-design.md`
 
@@ -58,12 +58,12 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.x'
 
@@ -92,7 +92,7 @@ jobs:
         run: cp .pio/build/m5stack-stickc-plus2/firmware.bin "m5stick-fido-${GITHUB_REF_NAME}.bin"
 
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           body_path: release-notes.md
           files: m5stick-fido-*.bin
