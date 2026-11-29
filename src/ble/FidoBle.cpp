@@ -308,12 +308,14 @@ bool FidoBle::consumeCancelRequest() {
 
 void FidoBle::begin() {
   BLEDevice::init(kDeviceName);
-  BLEDevice::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_MITM);
+  BLEDevice::setEncryptionLevel(
+      static_cast<esp_ble_sec_act_t>(kFidoPairingEncryptionLevel));
   BLEDevice::setSecurityCallbacks(impl_->securityCallbacks);
 
   BLESecurity pairing;
   pairing.setCapability(ESP_IO_CAP_NONE);
-  pairing.setAuthenticationMode(ESP_LE_AUTH_REQ_SC_MITM_BOND);
+  pairing.setAuthenticationMode(
+      static_cast<esp_ble_auth_req_t>(kFidoPairingAuthMode));
   pairing.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
   pairing.setRespEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
   pairing.setKeySize(16);

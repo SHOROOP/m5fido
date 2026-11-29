@@ -18,6 +18,12 @@ namespace fido_ble {
 // espressif32 2.0.x SDK. Plain bits keep the native test Arduino-free.
 constexpr uint32_t kFidoGattPermissions = (1u << 1) | (1u << 5);
 
+// ESP_BLE_SEC_ENCRYPT and ESP_LE_AUTH_REQ_SC_BOND from core 2.0.x. No MITM
+// bit: there is no passkey UI, so bonding must succeed through encryption
+// alone instead of requiring a display/keyboard the device does not have.
+constexpr uint32_t kFidoPairingEncryptionLevel = 1;
+constexpr uint8_t kFidoPairingAuthMode = 0x09;
+
 // FIDO2 CTAP2-over-BLE GATT transport. All BLE/Arduino types live behind the
 // opaque Impl in FidoBle.cpp so this header (and main.cpp) stay Arduino-light.
 //

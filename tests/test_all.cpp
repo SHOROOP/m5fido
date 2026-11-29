@@ -5248,6 +5248,14 @@ void test_fidoble_fido_characteristics_require_encryption(void) {
                            fido_ble::kFidoGattPermissions);
 }
 
+void test_fidoble_pairing_requests_encryption_without_mitm(void) {
+  TEST_ASSERT_EQUAL_UINT32(1, fido_ble::kFidoPairingEncryptionLevel);
+  TEST_ASSERT_EQUAL_UINT8(0x09, fido_ble::kFidoPairingAuthMode);
+  TEST_ASSERT_EQUAL_UINT8(0, fido_ble::kFidoPairingAuthMode & 0x04);  // no MITM
+  TEST_ASSERT_EQUAL_UINT8(0x08, fido_ble::kFidoPairingAuthMode & 0x08);  // SC
+  TEST_ASSERT_EQUAL_UINT8(0x01, fido_ble::kFidoPairingAuthMode & 0x01);  // bond
+}
+
 void test_ctap_is_cancel_request_both_encodings(void) {
   const util::Bytes prefixed = {0x03, 0xA0};
   TEST_ASSERT_TRUE(ctap::isCancelRequest(spanOf(prefixed)));
@@ -6096,5 +6104,6 @@ int main(int, char **) {
   RUN_TEST(test_ctap_is_cancel_request_reordered_map);
   RUN_TEST(test_fidoble_consume_cancel_request_is_bool);
   RUN_TEST(test_fidoble_fido_characteristics_require_encryption);
+  RUN_TEST(test_fidoble_pairing_requests_encryption_without_mitm);
   return UNITY_END();
 }
