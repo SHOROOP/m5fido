@@ -42,6 +42,8 @@ uint32_t Authenticator::nowMs() const {
 #endif
 }
 
+void Authenticator::markBootReady() { bootMs_ = nowMs(); }
+
 bool Authenticator::pinUvTokenValid() const {
   return !pinUvAuthToken_.empty() &&
          static_cast<uint32_t>(nowMs() - pinUvTokenAtMs_) <

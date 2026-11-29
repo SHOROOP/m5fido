@@ -31,6 +31,9 @@ class Authenticator {
   // millis(); native tests override with a controllable counter.
   virtual uint32_t nowMs() const;
 
+  // Move the factory-reset window to when BLE is actually usable.
+  void markBootReady();
+
   // Implemented in ctap/MakeCredential.cpp.
   virtual ctap::Status makeCredential(const ctap::MakeCredentialRequest&,
                                       util::Bytes&);

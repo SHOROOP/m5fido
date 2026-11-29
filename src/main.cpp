@@ -231,6 +231,7 @@ void setup() {
     Serial.println("FIDO: credential store init failed; BLE disabled");
     return;
   }
+  authenticator.markBootReady();
   ble.begin();
   bleStarted = true;
 #endif

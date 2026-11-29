@@ -4985,6 +4985,49 @@ void test_reset_denied_keeps_state(void) {
   TEST_ASSERT_EQUAL_size_t(16, token.size());
 }
 
+void test_reset_window_starts_at_mark_boot_ready(void) {
+  crypto::FakeCrypto crypto;
+  const util::Bytes pin = {0x31, 0x32, 0x33, 0x34};
+  const util::Bytes key = patternedBytes(32, 27, 2);
+
+  storage::MemoryStorageBackend lateBackend;
+  storage::CredentialStore lateStore(crypto, lateBackend);
+  TEST_ASSERT_TRUE(lateStore.init());
+  TEST_ASSERT_TRUE(lateStore.setPin(spanOf(pin)));
+  TEST_ASSERT_TRUE(lateStore.save(sampleCredential(
+      key, lateStore.makeCredentialId(spanOf(key)), "example.com", "alice")));
+  ui::FakeUi lateUi;
+  ClockAuthenticator late(crypto, lateStore, lateUi);
+  late.now = 5000;
+  late.markBootReady();
+  late.now = 16000;  // 11 s after BLE became ready
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::NOT_ALLOWED),
+                        static_cast<int>(late.reset()));
+  TEST_ASSERT_EQUAL_INT(0, lateUi.calls);
+  TEST_ASSERT_TRUE(lateStore.verifyPin(spanOf(pin)));
+  std::vector<storage::CredentialRecord> records;
+  TEST_ASSERT_TRUE(lateStore.findByRpId("example.com", records));
+  TEST_ASSERT_EQUAL_size_t(1, records.size());
+
+  storage::MemoryStorageBackend earlyBackend;
+  storage::CredentialStore earlyStore(crypto, earlyBackend);
+  TEST_ASSERT_TRUE(earlyStore.init());
+  TEST_ASSERT_TRUE(earlyStore.setPin(spanOf(pin)));
+  TEST_ASSERT_TRUE(earlyStore.save(sampleCredential(
+      key, earlyStore.makeCredentialId(spanOf(key)), "example.com", "alice")));
+  ui::FakeUi earlyUi;
+  earlyUi.pushResult(ui::UiResult::Approved);
+  ClockAuthenticator early(crypto, earlyStore, earlyUi);
+  early.now = 5000;
+  early.markBootReady();
+  early.now = 14000;  // 9 s after BLE became ready
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::OK),
+                        static_cast<int>(early.reset()));
+  records.clear();
+  TEST_ASSERT_TRUE(earlyStore.findByRpId("example.com", records));
+  TEST_ASSERT_EQUAL_size_t(0, records.size());
+}
+
 void test_reset_only_inside_power_on_window(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -6235,6 +6278,7 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_uv_with_verified_token);
   RUN_TEST(test_disconnect_cancel_clears_pending_private_keys);
   RUN_TEST(test_reset_denied_keeps_state);
+  RUN_TEST(test_reset_window_starts_at_mark_boot_ready);
   RUN_TEST(test_reset_only_inside_power_on_window);
   RUN_TEST(test_clientpin_protocol_omitted_defaults_to_1);
   RUN_TEST(test_getassertion_failed_reauth_clears_pending);
