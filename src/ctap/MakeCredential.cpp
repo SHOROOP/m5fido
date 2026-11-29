@@ -110,6 +110,9 @@ ctap::Status Authenticator::makeCredential(
   if (confirmation == ui::UiResult::Timeout) {
     return ctap::Status::USER_ACTION_TIMEOUT;
   }
+  if (confirmation == ui::UiResult::Canceled) {
+    return ctap::Status::KEEPALIVE_CANCEL;
+  }
   if (confirmation != ui::UiResult::Approved) {
     return ctap::Status::OPERATION_DENIED;
   }

@@ -572,6 +572,13 @@ void test_keepalive_processing_is_framed(void) {
   const util::Bytes expected = {0x82, 0x00, 0x01, fido_ble::kKeepaliveProcessing};
   assertSameBytes(expected,
                   fido_ble::frameKeepalive(fido_ble::kKeepaliveProcessing, 20));
+
+  // Cancellation uses the CTAP status byte, not a UI-invented value.
+  TEST_ASSERT_EQUAL_UINT8(ctap::statusCode(ctap::Status::KEEPALIVE_CANCEL),
+                          fido_ble::kKeepaliveCancel);
+  const util::Bytes canceled = {0x82, 0x00, 0x01, 0x2D};
+  assertSameBytes(canceled,
+                  fido_ble::frameKeepalive(fido_ble::kKeepaliveCancel, 20));
 }
 
 void test_frame_multi_fragment(void) {
@@ -3118,7 +3125,7 @@ void test_getassertion_multiple_accounts(void) {
   ui::FakeUi ui;
   // No active choice: both credentials stay in the sequence and are fetched
   // with getNextAssertion. An explicit choice is covered by the test below.
-  ui.selection = ui::M5Ui::kAccountRejected;
+  ui.selection = ui::M5Ui::kAccountTimeout;
   fido2::Authenticator authenticator(crypto, store, ui);
   ctap::GetAssertionRequest request = baseGetAssertionRequest();
 
@@ -3467,9 +3474,9 @@ void test_getassertion_user_selected_reflects_selection(void) {
       store.save(sampleCredential(keyB, idB, "example.com", "bob")));
   const ctap::GetAssertionRequest request = baseGetAssertionRequest();
 
-  // Negative selection means the UI reported no choice: key 0x06 is omitted.
+  // A picker timeout means the UI reported no choice: key 0x06 is omitted.
   ui::FakeUi noChoiceUi;
-  noChoiceUi.selection = -1;
+  noChoiceUi.selection = ui::M5Ui::kAccountTimeout;
   fido2::Authenticator noChoice(crypto, store, noChoiceUi);
   util::Bytes response;
   TEST_ASSERT_EQUAL_INT(
@@ -4500,7 +4507,7 @@ void test_getnextassertion_drops_expired_uv(void) {
       "example.com", "bob")));
 
   ui::FakeUi ui;
-  ui.selection = ui::M5Ui::kAccountRejected;
+  ui.selection = ui::M5Ui::kAccountTimeout;
   ClockAuthenticator authenticator(crypto, store, ui);
   const PlatformKey key = makePlatformKey(crypto);
   setPinViaClientPin(crypto, authenticator, key, "1234");
@@ -4756,6 +4763,17 @@ void test_ui_timeout_and_cancel(void) {
   TEST_ASSERT_EQUAL_INT(0, ui.approvals);
   assertNoCredentials(store);
 
+  // A host CANCEL is not a local rejection: CTAP reports KEEPALIVE_CANCEL and
+  // still creates nothing.
+  ui.pushResult(ui::UiResult::Canceled);
+  util::Bytes hostCanceled;
+  TEST_ASSERT_EQUAL_HEX8(
+      ctap::statusCode(ctap::Status::KEEPALIVE_CANCEL),
+      ctap::statusCode(authenticator.makeCredential(make, hostCanceled)));
+  TEST_ASSERT_EQUAL_size_t(0, hostCanceled.size());
+  TEST_ASSERT_EQUAL_INT(0, ui.approvals);
+  assertNoCredentials(store);
+
   // The same fail-closed rule applies to the signing prompt.
   const util::Bytes key = patternedBytes(32, 5, 11);
   const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
@@ -4776,6 +4794,14 @@ void test_ui_timeout_and_cancel(void) {
                          ctap::statusCode(authenticator.getAssertion(get, assertionRejected)));
   TEST_ASSERT_EQUAL_size_t(0, assertionRejected.size());
   TEST_ASSERT_EQUAL_INT(0, ui.approvals);
+
+  ui.pushResult(ui::UiResult::Canceled);
+  util::Bytes assertionCanceled;
+  TEST_ASSERT_EQUAL_HEX8(
+      ctap::statusCode(ctap::Status::KEEPALIVE_CANCEL),
+      ctap::statusCode(authenticator.getAssertion(get, assertionCanceled)));
+  TEST_ASSERT_EQUAL_size_t(0, assertionCanceled.size());
+  TEST_ASSERT_EQUAL_INT(0, ui.approvals);
 }
 
 void test_account_button_map(void) {
@@ -4792,8 +4818,10 @@ void test_ui_select_account_index_convention(void) {
   // plausible-looking account index. Callers only accept >= 0.
   TEST_ASSERT_EQUAL_INT(-1, ui::M5Ui::kAccountRejected);
   TEST_ASSERT_EQUAL_INT(-2, ui::M5Ui::kAccountTimeout);
+  TEST_ASSERT_EQUAL_INT(-3, ui::M5Ui::kAccountCanceled);
   TEST_ASSERT_TRUE(ui::M5Ui::kAccountRejected < 0);
   TEST_ASSERT_TRUE(ui::M5Ui::kAccountTimeout < 0);
+  TEST_ASSERT_TRUE(ui::M5Ui::kAccountCanceled < 0);
 
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -4830,23 +4858,46 @@ void test_ui_select_account_index_convention(void) {
   TEST_ASSERT_EQUAL_INT(static_cast<int>(ctap::Status::NOT_ALLOWED),
                        static_cast<int>(selected.getNextAssertion(noNext)));
 
-  // Either negative code means "no choice": the first credential stays first
+  // Timeout is the only "no choice" code: the first credential stays first
   // and no userSelected flag is asserted on the wire.
-  for (int noChoice : {ui::M5Ui::kAccountRejected,
-                       ui::M5Ui::kAccountTimeout}) {
-    ui::FakeUi noChoiceUi;
-    noChoiceUi.selection = noChoice;
-    TEST_ASSERT_TRUE(noChoiceUi.selection < 0);
-    fido2::Authenticator noChoiceAuth(crypto, store, noChoiceUi);
-    util::Bytes response;
-    TEST_ASSERT_EQUAL_INT(
-        static_cast<int>(ctap::Status::OK),
-        static_cast<int>(noChoiceAuth.getAssertion(request, response)));
-    const ParsedAssertion parsed = parseAssertion(response);
-    TEST_ASSERT_EQUAL_size_t(idA.size(), parsed.credentialId.size());
-    TEST_ASSERT_EQUAL_UINT8_ARRAY(idA.data(), parsed.credentialId.data(), idA.size());
-    TEST_ASSERT_FALSE(parsed.hasUserSelected);
-  }
+  ui::FakeUi timedOutUi;
+  timedOutUi.selection = ui::M5Ui::kAccountTimeout;
+  fido2::Authenticator timedOutAuth(crypto, store, timedOutUi);
+  util::Bytes timedOutResponse;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(timedOutAuth.getAssertion(request, timedOutResponse)));
+  const ParsedAssertion parsed = parseAssertion(timedOutResponse);
+  TEST_ASSERT_EQUAL_size_t(idA.size(), parsed.credentialId.size());
+  TEST_ASSERT_EQUAL_INT(2, timedOutUi.calls);  // picker + one approval prompt
+
+  // B-hold is a deliberate refusal, not a "pick the first one" shortcut. No
+  // follow-up prompt may appear after the picker is rejected.
+  ui::FakeUi rejectedUi;
+  rejectedUi.selection = ui::M5Ui::kAccountRejected;
+  fido2::Authenticator rejectedAuth(crypto, store, rejectedUi);
+  util::Bytes rejectedResponse;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OPERATION_DENIED),
+      static_cast<int>(rejectedAuth.getAssertion(request, rejectedResponse)));
+  TEST_ASSERT_EQUAL_size_t(0, rejectedResponse.size());
+  TEST_ASSERT_EQUAL_INT(1, rejectedUi.calls);
+
+  // Host cancel is distinct from B-hold and ends the pending sequence without
+  // a second prompt or a signature.
+  ui::FakeUi canceledUi;
+  canceledUi.selection = ui::M5Ui::kAccountCanceled;
+  fido2::Authenticator canceledAuth(crypto, store, canceledUi);
+  util::Bytes canceledResponse;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::KEEPALIVE_CANCEL),
+      static_cast<int>(canceledAuth.getAssertion(request, canceledResponse)));
+  TEST_ASSERT_EQUAL_size_t(0, canceledResponse.size());
+  TEST_ASSERT_EQUAL_INT(1, canceledUi.calls);
+  util::Bytes noNextAfterCancel;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::NOT_ALLOWED),
+      static_cast<int>(canceledAuth.getNextAssertion(noNextAfterCancel)));
 }
 
 void test_statusformat_battery_percent(void) {

@@ -19,6 +19,8 @@ constexpr uint8_t CMD_ERROR = 0xBF;
 // CTAP2 KEEPALIVE status bytes (spec section 6.2.3).
 constexpr uint8_t kKeepaliveProcessing = 0x01;
 constexpr uint8_t kKeepaliveUpNeeded = 0x02;
+// Matches ctap::Status::KEEPALIVE_CANCEL; sent when a host CANCEL closes a prompt.
+constexpr uint8_t kKeepaliveCancel = 0x2D;
 
 // Maximum size of a single control point write (initiating or continuation).
 constexpr size_t CONTROL_POINT_LENGTH = 512;

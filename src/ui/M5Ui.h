@@ -30,6 +30,8 @@ class M5Ui final : public Ui {
   // choice" and must never use it as an index (see GetAssertion.cpp).
   static constexpr int kAccountRejected = -1;
   static constexpr int kAccountTimeout = -2;
+  // A host CTAP CANCEL; unlike B-hold, it must not fall through to a prompt.
+  static constexpr int kAccountCanceled = -3;
 
   M5Ui();
 

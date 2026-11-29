@@ -6,8 +6,9 @@
 
 namespace ui {
 
-// The three terminal outcomes of a user confirmation prompt.
-enum class UiResult { Approved, Rejected, Timeout };
+// Terminal outcomes of a user confirmation prompt. Canceled is a host CTAP
+// CANCEL, distinct from a local B-hold rejection and from a timeout.
+enum class UiResult { Approved, Rejected, Canceled, Timeout };
 
 // User interaction never waits longer than this before reporting Timeout.
 constexpr uint32_t UI_TIMEOUT_MS = 30000;

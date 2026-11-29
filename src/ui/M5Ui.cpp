@@ -44,7 +44,11 @@ bool powerOffRequested() {
 // request queue; the authenticator-side state is cleared by FidoBle.
 bool hostCanceled() {
   fido_ble::FidoBle* ble = fido_ble::activeInstance();
-  return ble != nullptr && ble->consumeCancelRequest();
+  if (ble == nullptr || !ble->consumeCancelRequest()) {
+    return false;
+  }
+  ble->sendKeepalive(fido_ble::kKeepaliveCancel);
+  return true;
 }
 
 // Small hand-drawn glyphs: no font files or sprites, and both fit in the
@@ -598,7 +602,7 @@ ui::UiResult M5Ui::confirm(const char* title, const std::string& rpId,
       powerOff();
     }
     if (hostCanceled()) {
-      return UiResult::Rejected;
+      return UiResult::Canceled;
     }
     if (M5.BtnA.wasClicked()) {
       return UiResult::Approved;
@@ -687,7 +691,7 @@ int M5Ui::selectAccount(const std::vector<std::string>& names) {
       powerOff();
     }
     if (hostCanceled()) {
-      return kAccountRejected;
+      return kAccountCanceled;
     }
     if (M5.BtnB.wasHold() || M5.BtnB.wasReleaseFor(kPowerOffHoldMs)) {
       return kAccountRejected;

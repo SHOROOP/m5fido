@@ -9,6 +9,7 @@
 
 #include "../cbor/Cbor.h"
 #include "../fido2/Authenticator.h"
+#include "../ui/M5Ui.h"
 
 namespace fido2 {
 namespace {
@@ -171,6 +172,15 @@ ctap::Status Authenticator::getAssertion(
                           : pendingAssertions_[i].userName);
     }
     const int selection = ui_.selectAccount(names);
+    if (selection == ui::M5Ui::kAccountCanceled ||
+        selection == ui::M5Ui::kAccountRejected) {
+      // Both gestures end the operation at the picker; neither may fall
+      // through to the follow-up approval prompt.
+      clearPendingAssertions();
+      return selection == ui::M5Ui::kAccountCanceled
+                 ? ctap::Status::KEEPALIVE_CANCEL
+                 : ctap::Status::OPERATION_DENIED;
+    }
     if (selection >= 0 && static_cast<size_t>(selection) < total) {
       // Any non-negative in-range return is an actual selection (0 means the
       // first listed account); a negative return means no choice was made.
@@ -231,6 +241,10 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
         ui_.confirmAuthentication(candidate.rpId, candidate.userName);
     if (confirmation == ui::UiResult::Timeout) {
       status = ctap::Status::USER_ACTION_TIMEOUT;
+      break;
+    }
+    if (confirmation == ui::UiResult::Canceled) {
+      status = ctap::Status::KEEPALIVE_CANCEL;
       break;
     }
     if (confirmation != ui::UiResult::Approved) {
