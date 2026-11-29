@@ -5,6 +5,7 @@
 #include <mbedtls/ecp.h>
 #include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
+#include <mbedtls/platform_util.h>
 
 #include <algorithm>
 #include <cstring>
@@ -171,6 +172,11 @@ bool MbedTlsCrypto::p256KeyPair(util::Bytes& priv, util::Bytes& pub) {
   if (ok) {
     priv.assign(priv_buf, priv_buf + sizeof(priv_buf));
     pub.assign(pub_buf, pub_buf + pub_len);
+  }
+  // A failed partial write can leave key bytes too, so clear unconditionally.
+  mbedtls_platform_zeroize(priv_buf, sizeof(priv_buf));
+  if (ctx.d.p != nullptr) {
+    mbedtls_platform_zeroize(ctx.d.p, ctx.d.n * sizeof(mbedtls_mpi_uint));
   }
   mbedtls_ecdsa_free(&ctx);
   return ok;
