@@ -14,6 +14,8 @@ namespace crypto {
 class MbedTlsCrypto : public Crypto {
  public:
   MbedTlsCrypto();
+  struct NoSeedTag {};
+  explicit MbedTlsCrypto(NoSeedTag);
   ~MbedTlsCrypto() override;
 
   MbedTlsCrypto(const MbedTlsCrypto&) = delete;

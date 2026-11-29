@@ -45,6 +45,10 @@ MbedTlsCrypto::MbedTlsCrypto() : seeded_(false) {
   seeded_ = mbedtls_ctr_drbg_seed(&ctr_drbg_, f_entropy, nullptr, nullptr, 0) == 0;
 }
 
+MbedTlsCrypto::MbedTlsCrypto(NoSeedTag) : seeded_(false) {
+  mbedtls_ctr_drbg_init(&ctr_drbg_);
+}
+
 MbedTlsCrypto::~MbedTlsCrypto() {
   mbedtls_ctr_drbg_free(&ctr_drbg_);
 }
@@ -55,10 +59,7 @@ util::Bytes MbedTlsCrypto::random(size_t size) {
     return out;
   }
   if (!seeded_) {
-    // Degenerate fallback: still use the hardware RNG rather than returning
-    // predictable bytes if DRBG seeding failed at construction time.
-    esp_fill_random(out.data(), out.size());
-    return out;
+    return util::Bytes{};
   }
   size_t done = 0;
   while (done < size) {

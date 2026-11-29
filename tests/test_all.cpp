@@ -4378,6 +4378,11 @@ void test_crypto_fake_aes_cbc_hmac(void) {
   TEST_ASSERT_TRUE(mac != crypto.hmacSha256(spanOf(otherKey), spanOf(message)));
 }
 
+void test_mbedtls_random_fails_closed_without_drbg_seed(void) {
+  crypto::MbedTlsCrypto crypto(crypto::MbedTlsCrypto::NoSeedTag{});
+  TEST_ASSERT_TRUE(crypto.random(16).empty());
+}
+
 void test_mbedtls_sha256_hmac_known_answers(void) {
   crypto::MbedTlsCrypto crypto;
   const util::Bytes abc = {'a', 'b', 'c'};
@@ -6104,6 +6109,7 @@ int main(int, char **) {
   RUN_TEST(test_clientpin_not_set);
   RUN_TEST(test_reset_clears_keys_and_pin);
   RUN_TEST(test_crypto_fake_aes_cbc_hmac);
+  RUN_TEST(test_mbedtls_random_fails_closed_without_drbg_seed);
   RUN_TEST(test_mbedtls_sha256_hmac_known_answers);
   RUN_TEST(test_mbedtls_aes_cbc_gcm_known_answers);
   RUN_TEST(test_mbedtls_ecdsa_ecdh_known_answers);
