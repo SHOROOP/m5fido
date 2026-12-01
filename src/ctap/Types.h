@@ -103,7 +103,10 @@ struct GetAssertionRequest {
   std::vector<util::Bytes> allowList;
   bool rk = false;
   bool uv = false;
-  bool up = false;
+  // CTAP 2.0 option "up" defaults to true when the key is absent. A client may
+  // set it to false for a silent credential probe (Chrome does this before the
+  // real assertion), which must not show a prompt or set the UP flag.
+  bool up = true;
   util::Bytes pinUvAuthParam;
   uint8_t pinUvAuthProtocol = 0;
 };

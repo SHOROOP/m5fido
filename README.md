@@ -199,8 +199,12 @@ self-test have not been exercised on hardware; buildability and
   for `getPINToken` and no `PIN_AUTH_BLOCKED` code (lockout is reported as
   `PIN_BLOCKED`). Issued PIN/UV tokens are valid for 10 s after the last
   successful use.
-- `up=false` never skips confirmation: every operation still requires an **A**
-  press. The UV bit is set only after a valid PIN/UV token.
+- `up=false` is honoured as a silent credential probe: the assertion is signed
+  without a prompt, with the UP flag clear, and without an account picker.
+  Chrome sends one such probe before the real request, so a website login shows
+  a single **A** press. Every request with `up=true` (the default when the
+  option is absent) still requires explicit approval. The UV bit is set only
+  after a valid PIN/UV token.
 - If `nvs_flash_init()` returns `ESP_ERR_NVS_NEW_VERSION_FOUND` or
   `ESP_ERR_NVS_NO_FREE_PAGES`, the firmware does **not** erase NVS automatically.
   BLE stays disabled and the error is printed to Serial. Recovery requires a

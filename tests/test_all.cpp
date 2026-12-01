@@ -3233,6 +3233,87 @@ void test_getassertion_by_allow_list(void) {
       2, parseAssertionAuthData(nextAssertion.authData).signCount);
 }
 
+void test_getassertion_up_false_is_silent_probe(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes key = patternedBytes(32, 5, 2);
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(id);
+  request.up = false;
+
+  // Chrome's silent credential probe: sign, but never show a screen and do
+  // not claim user presence.
+  util::Bytes probe;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, probe)));
+  TEST_ASSERT_EQUAL_INT(0, ui.calls);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::None),
+                        static_cast<int>(ui.lastPrompt));
+  const ParsedAssertion probeParsed = parseAssertion(probe);
+  const ParsedAssertionAuthData probeData =
+      parseAssertionAuthData(probeParsed.authData);
+  TEST_ASSERT_EQUAL_UINT8(0, probeData.flags & 0x01);  // UP stays clear.
+  TEST_ASSERT_EQUAL_UINT32(1, probeData.signCount);
+
+  // The real request repeats the same challenge with up=true; exactly one
+  // prompt is shown and the response carries user presence.
+  request.up = true;
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_EQUAL_INT(1, ui.calls);
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(ui::FakeUi::Prompt::Authentication),
+                        static_cast<int>(ui.lastPrompt));
+  const ParsedAssertion assertion = parseAssertion(response);
+  const ParsedAssertionAuthData data =
+      parseAssertionAuthData(assertion.authData);
+  TEST_ASSERT_TRUE((data.flags & 0x01) != 0);
+  TEST_ASSERT_EQUAL_UINT32(2, data.signCount);
+  assertAssertionSignature(crypto, key, request, assertion);
+}
+
+void test_getassertion_up_false_skips_account_picker(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes keyA = patternedBytes(32, 5, 3);
+  const util::Bytes keyB = patternedBytes(32, 5, 4);
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      keyA, store.makeCredentialId(spanOf(keyA), spanOf(rpHash)),
+      "example.com", "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(
+      keyB, store.makeCredentialId(spanOf(keyB), spanOf(rpHash)),
+      "example.com", "bob")));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.up = false;
+
+  // A silent probe must not open the account picker either.
+  util::Bytes probe;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, probe)));
+  TEST_ASSERT_EQUAL_INT(0, ui.calls);
+  const ParsedAssertion assertion = parseAssertion(probe);
+  TEST_ASSERT_FALSE(assertion.hasNumberOfCredentials);
+  TEST_ASSERT_EQUAL_UINT8(0,
+                          parseAssertionAuthData(assertion.authData).flags &
+                              0x01);
+}
+
 void test_getassertion_rp_id_mismatch(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -6255,6 +6336,8 @@ int main(int, char **) {
   RUN_TEST(test_makecredential_sign_failure_does_not_save);
   RUN_TEST(test_makecredential_store_full);
   RUN_TEST(test_getassertion_by_allow_list);
+  RUN_TEST(test_getassertion_up_false_is_silent_probe);
+  RUN_TEST(test_getassertion_up_false_skips_account_picker);
   RUN_TEST(test_getassertion_rp_id_mismatch);
   RUN_TEST(test_getassertion_resident_by_rp);
   RUN_TEST(test_getassertion_multiple_accounts);

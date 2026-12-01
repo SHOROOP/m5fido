@@ -117,6 +117,10 @@ class Authenticator {
   std::vector<PendingAssertion> pendingAssertions_;
   size_t pendingIndex_ = 0;
   bool pendingUserSelected_ = false;  // UI actually selected one of the accounts.
+  // Original getAssertion option "up". A silent probe (up=false) still signs,
+  // but without a prompt and with the UP flag clear. getNextAssertion inherits
+  // it because that command carries no options of its own.
+  bool pendingRequirePresence_ = true;
   util::Bytes pinUvAuthToken_;
   uint32_t pinUvTokenAtMs_ = 0;  // Last issuance/use of pinUvAuthToken_.
   bool pinUvVerified_ = false;  // Last getAssertion used a verified token.

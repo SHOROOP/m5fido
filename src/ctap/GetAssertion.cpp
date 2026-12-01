@@ -60,6 +60,7 @@ ctap::Status Authenticator::getAssertion(
   clearPendingAssertions();
   pinUvVerified_ = false;
   canceled_ = false;
+  pendingRequirePresence_ = request.up;
 
   if (request.clientDataHash.size() != ctap::kClientDataHashSize ||
       request.rpId.empty()) {
@@ -180,7 +181,12 @@ ctap::Status Authenticator::getAssertion(
   // follow would make it call getNextAssertion for every other account and ask
   // for another button press each time. Any invalid result ends the command.
   const size_t total = pendingAssertions_.size();
-  if (total > 1) {
+  if (total > 1 && !pendingRequirePresence_) {
+    // A silent probe must not show any UI, including the account picker. Keep
+    // one candidate; the client discards this response anyway.
+    wipePendingAssertionsFrom(1);
+    pendingAssertions_.resize(1);
+  } else if (total > 1) {
     std::vector<std::string> names;
     for (size_t i = 0; i < total; ++i) {
       const PendingAssertion& candidate = pendingAssertions_[i];
@@ -277,21 +283,24 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
     status = ctap::Status::INVALID_PARAMETER;
     const PendingAssertion& candidate = pendingAssertions_[index];
 
-    // Each assertion needs its own explicit approval, including every
-    // getNextAssertion issuance.
-    const ui::UiResult confirmation =
-        ui_.confirmAuthentication(candidate.rpId, candidate.userName);
-    if (confirmation == ui::UiResult::Timeout) {
-      status = ctap::Status::USER_ACTION_TIMEOUT;
-      break;
-    }
-    if (confirmation == ui::UiResult::Canceled) {
-      status = ctap::Status::KEEPALIVE_CANCEL;
-      break;
-    }
-    if (confirmation != ui::UiResult::Approved) {
-      status = ctap::Status::OPERATION_DENIED;
-      break;
+    // A real authentication needs an explicit approval. A silent probe
+    // (up=false) is exempt: it exists only so the host can learn whether the
+    // credential is recognized, and the response is discarded by the client.
+    if (pendingRequirePresence_) {
+      const ui::UiResult confirmation =
+          ui_.confirmAuthentication(candidate.rpId, candidate.userName);
+      if (confirmation == ui::UiResult::Timeout) {
+        status = ctap::Status::USER_ACTION_TIMEOUT;
+        break;
+      }
+      if (confirmation == ui::UiResult::Canceled) {
+        status = ctap::Status::KEEPALIVE_CANCEL;
+        break;
+      }
+      if (confirmation != ui::UiResult::Approved) {
+        status = ctap::Status::OPERATION_DENIED;
+        break;
+      }
     }
     const ctap::Status tokenStatus = ensureFreshPinUvToken(pinUvVerified_);
     if (tokenStatus != ctap::Status::OK) {
@@ -310,7 +319,7 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
     authData.reserve(37);
     authData.insert(authData.end(), candidate.rpIdHash.begin(),
                     candidate.rpIdHash.end());
-    authData.push_back(kAssertionFlagUp |
+    authData.push_back((pendingRequirePresence_ ? kAssertionFlagUp : 0) |
                        (pinUvVerified_ ? kAssertionFlagUv : 0));
     authData.push_back(static_cast<uint8_t>(nextCount >> 24));
     authData.push_back(static_cast<uint8_t>(nextCount >> 16));

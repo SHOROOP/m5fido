@@ -161,6 +161,7 @@ void Authenticator::clearPendingAssertions() {
   pendingAssertions_.clear();
   pendingIndex_ = 0;
   pendingUserSelected_ = false;
+  pendingRequirePresence_ = true;
 }
 
 }  // namespace fido2
