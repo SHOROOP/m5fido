@@ -74,12 +74,17 @@ it destroys the device secret, PIN state, credentials and BLE bonds.
    in `setup()`; releasing it powers the device off.
 2. In Windows: **Settings → Bluetooth & devices → Add device → Bluetooth**, then
    select **M5Stick FIDO2**. On Android: **Settings → Connected devices → Pair
-   new device**. Pairing is *just-works* (no numeric comparison), but the BLE
-   link is encrypted and the bond is stored. Do the **first pairing in a private
-   place**: anyone within BLE range can become a bonded peer. Every operation still
-   requires a button press on the device.
-3. Pair **before** the first WebAuthn request: browsers require a bonded link for
+   new device**. The device shows a 6-digit **PIN** on screen; the host's pairing
+   dialog asks for it. Type the PIN on the host, not on the device: there is
+   nothing to press there. A wrong PIN ends with **Pairing failed - re-pair**.
+3. On success the bond is stored and the PIN screen disappears; later
+   connections reuse the bond without a PIN. Because the PIN is only six digits,
+   do the **first pairing in a private place** and check the screen before typing
+   it on the host.
+4. Pair **before** the first WebAuthn request: browsers require a bonded link for
    CTAP commands.
+5. The first boot of this firmware removes all old *just-works* bonds once, so
+   devices paired with an earlier firmware must pair again with the PIN.
 
 ### WebAuthn
 
