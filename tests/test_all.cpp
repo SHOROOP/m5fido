@@ -5719,6 +5719,22 @@ void test_settings_store_sound_defaults_on_and_roundtrip(void) {
   TEST_ASSERT_TRUE(store.soundEnabled());
 }
 
+void test_settings_store_ble_bond_migration_flag(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore store(backend);
+  TEST_ASSERT_FALSE(store.bleBondsMigrated());
+  TEST_ASSERT_FALSE(store.saveBleBondsMigrated(true));
+
+  store.enable(true);
+  TEST_ASSERT_FALSE(store.bleBondsMigrated());
+  TEST_ASSERT_TRUE(store.saveBleBondsMigrated(true));
+  TEST_ASSERT_TRUE(store.bleBondsMigrated());
+
+  const util::Bytes corrupt{0x02};
+  TEST_ASSERT_TRUE(backend.write("blemig", spanOf(corrupt)));
+  TEST_ASSERT_FALSE(store.bleBondsMigrated());
+}
+
 void test_boot_logo_landscape_layout_matches_mockup(void) {
   const auto layout = ui::boot::layoutFor(240, 135);
   TEST_ASSERT_EQUAL_INT(86, layout.shield[0].x);
@@ -6406,6 +6422,7 @@ int main(int, char **) {
   RUN_TEST(test_idle_body_has_no_ble_status_duplicate);
   RUN_TEST(test_settings_orientation_rotation_mapping);
   RUN_TEST(test_settings_store_sound_defaults_on_and_roundtrip);
+  RUN_TEST(test_settings_store_ble_bond_migration_flag);
   RUN_TEST(test_settings_store_roundtrip_and_invalid_values);
   RUN_TEST(test_settings_menu_root_navigation);
   RUN_TEST(test_settings_menu_sound_toggle);

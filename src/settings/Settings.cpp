@@ -6,6 +6,7 @@ namespace {
 
 constexpr char kOrientationKey[] = "uirot";
 constexpr char kSoundKey[] = "snd";
+constexpr char kBleBondMigrationKey[] = "blemig";
 constexpr uint32_t kNoticeDurationMs = 1500;
 constexpr size_t kAccountWindow = 4;
 
@@ -99,6 +100,26 @@ bool SettingsStore::saveSoundEnabled(bool value) {
   }
   const util::Bytes raw{static_cast<uint8_t>(value ? 1 : 0)};
   return backend_.write(kSoundKey, util::ByteSpan(raw.data(), raw.size()));
+}
+
+bool SettingsStore::bleBondsMigrated() const {
+  if (!enabled_) {
+    return false;
+  }
+  util::Bytes raw;
+  if (!backend_.read(kBleBondMigrationKey, raw) || raw.size() != 1) {
+    return false;
+  }
+  return raw[0] == 1;
+}
+
+bool SettingsStore::saveBleBondsMigrated(bool value) {
+  if (!enabled_) {
+    return false;
+  }
+  const util::Bytes raw{static_cast<uint8_t>(value ? 1 : 0)};
+  return backend_.write(kBleBondMigrationKey,
+                        util::ByteSpan(raw.data(), raw.size()));
 }
 
 void SettingsMenu::attach(SettingsStore& settings, AccountManager& accounts) {

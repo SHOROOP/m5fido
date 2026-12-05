@@ -66,6 +66,11 @@ class SettingsStore {
   bool soundEnabled() const;
   bool saveSoundEnabled(bool value);
 
+  // True only after the one-time removal of pre-MITM BLE bonds succeeded.
+  // A missing, unreadable or corrupt key keeps the migration pending.
+  bool bleBondsMigrated() const;
+  bool saveBleBondsMigrated(bool value);
+
  private:
   storage::StorageBackend& backend_;
   bool enabled_ = false;
