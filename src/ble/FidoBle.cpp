@@ -188,6 +188,7 @@ struct FidoBle::Impl {
 
   void onDisconnect() {
     hidePasskey.store(true);
+    passkey.store(0);
     std::lock_guard<std::mutex> lock(stateMutex);
     assembler.reset();
     while (!requests.empty()) {
@@ -250,16 +251,24 @@ class SecurityCallbacks : public BLESecurityCallbacks {
   explicit SecurityCallbacks(FidoBle::Impl& impl) : impl_(impl) {}
 
   // ESP_IO_CAP_OUT never requests a PIN from the device; treat it as an error.
+  // The API has no reject return, so the real gate is the MITM-only security
+  // requirement and the ENC_MITM characteristic permissions.
   uint32_t onPassKeyRequest() override {
     impl_.pairingFailed = true;
     return 0;
   }
   void onPassKeyNotify(uint32_t passkey) override {
+    // A new attempt supersedes a pending hide from the previous completion.
+    impl_.hidePasskey = false;
     impl_.passkey = passkey;
     impl_.showPasskey = true;
   }
   bool onSecurityRequest() override { return true; }
   void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) override {
+    // The completion ends this attempt: drop the PIN before the main task can
+    // draw a new one, and clear the value itself.
+    impl_.showPasskey = false;
+    impl_.passkey = 0;
     impl_.hidePasskey = true;
     if (!pairingBondUsable(cmpl.success, cmpl.auth_mode)) {
       impl_.pairingFailed = true;
@@ -339,6 +348,12 @@ bool FidoBle::begin(bool clearLegacyBonds) {
   pairing.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
   pairing.setRespEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
   pairing.setKeySize(16);
+
+  // Reject a connection whose negotiated pairing lacks the requested MITM/SC
+  // bits instead of letting a Just Works bond reach the GATT layer.
+  uint8_t onlySpecifiedAuth = ESP_BLE_ONLY_ACCEPT_SPECIFIED_AUTH_ENABLE;
+  esp_ble_gap_set_security_param(ESP_BLE_SM_ONLY_ACCEPT_SPECIFIED_SEC_AUTH,
+                                 &onlySpecifiedAuth, sizeof(onlySpecifiedAuth));
 
   if (clearLegacyBonds && !removeAllBonds()) {
     Serial.println("BLE: legacy bond removal failed; BLE disabled");
@@ -498,7 +513,7 @@ void FidoBle::loop() {
       impl_->ui->clearPairingPasskey();
     }
     if (impl_->showPasskey.exchange(false)) {
-      impl_->ui->showPairingPasskey(impl_->passkey.load());
+      impl_->ui->showPairingPasskey(impl_->passkey.exchange(0));
     }
     if (impl_->pairingFailed.exchange(false)) {
       impl_->ui->showStatus("Pairing failed - re-pair");

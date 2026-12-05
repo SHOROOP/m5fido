@@ -5561,10 +5561,11 @@ void test_fidoble_consume_cancel_request_is_bool(void) {
   TEST_ASSERT_TRUE(HasConsumeCancelRequest<fido_ble::FidoBle>::value);
 }
 
-void test_fidoble_fido_characteristics_require_encryption(void) {
-  // ESP_GATT_PERM_READ_ENCRYPTED (1 << 1) | ESP_GATT_PERM_WRITE_ENCRYPTED
-  // (1 << 5) as defined by the installed ESP32 core 2.0.x.
-  TEST_ASSERT_EQUAL_UINT32((1u << 1) | (1u << 5),
+void test_fidoble_fido_characteristics_require_mitm(void) {
+  // ESP_GATT_PERM_READ_ENC_MITM (1 << 2) | ESP_GATT_PERM_WRITE_ENC_MITM
+  // (1 << 6) as defined by the installed ESP32 core 2.0.x. A Just Works bond
+  // must not be able to read or write any FIDO characteristic.
+  TEST_ASSERT_EQUAL_UINT32((1u << 2) | (1u << 6),
                            fido_ble::kFidoGattPermissions);
 }
 
@@ -5581,6 +5582,7 @@ void test_fidoble_pairing_requests_mitm_with_display(void) {
 void test_fidoble_pairing_requires_mitm(void) {
   TEST_ASSERT_TRUE(fido_ble::pairingBondUsable(true, 0x0D));
   TEST_ASSERT_FALSE(fido_ble::pairingBondUsable(true, 0x09));  // just-works
+  TEST_ASSERT_FALSE(fido_ble::pairingBondUsable(true, 0x05));  // MITM, no SC
   TEST_ASSERT_FALSE(fido_ble::pairingBondUsable(false, 0x0D));
 }
 
@@ -6475,7 +6477,7 @@ int main(int, char **) {
   RUN_TEST(test_ctap_is_cancel_request_bare_three);
   RUN_TEST(test_ctap_is_cancel_request_reordered_map);
   RUN_TEST(test_fidoble_consume_cancel_request_is_bool);
-  RUN_TEST(test_fidoble_fido_characteristics_require_encryption);
+  RUN_TEST(test_fidoble_fido_characteristics_require_mitm);
   RUN_TEST(test_fidoble_pairing_requests_mitm_with_display);
   RUN_TEST(test_fidoble_pairing_requires_mitm);
   RUN_TEST(test_fidoble_fragment_size_from_mtu);
