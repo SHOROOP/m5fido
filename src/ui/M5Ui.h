@@ -58,10 +58,12 @@ class M5Ui final : public Ui {
                                  const std::string& user) override;
   int selectAccount(const std::vector<std::string>& names) override;
   void showStatus(const std::string& text) override;
+  void showPairingPasskey(uint32_t passkey) override;
+  void clearPairingPasskey() override;
   void showIdle() override;
 
  private:
-  enum class Screen : uint8_t { Idle, Prompt, Status, Menu };
+  enum class Screen : uint8_t { Idle, Prompt, Status, Menu, Pairing };
 
   UiResult confirm(const char* title, const std::string& rpId,
                    const std::string& user);

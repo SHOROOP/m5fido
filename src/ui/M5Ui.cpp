@@ -562,6 +562,27 @@ void M5Ui::showIdle() {
   redraw();
 }
 
+void M5Ui::showPairingPasskey(uint32_t passkey) {
+  if (!ready_) {
+    return;
+  }
+  menu_.close();
+  resetPromptCue();
+  settingsHoldBlocked_ = true;
+  screen_ = Screen::Pairing;
+  badge_ = "Pairing";
+  lines_ = {"PIN: " + ui::formatPairingPasskey(passkey)};
+  footer_ = "Enter on host";
+  redraw();
+}
+
+void M5Ui::clearPairingPasskey() {
+  if (!ready_ || screen_ != Screen::Pairing) {
+    return;
+  }
+  showIdle();
+}
+
 void M5Ui::showStatus(const std::string& text) {
   if (!ready_) {
     // Do not echo arbitrary status text (or anything derived from secrets) to

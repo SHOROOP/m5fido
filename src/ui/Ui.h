@@ -18,6 +18,12 @@ constexpr uint32_t UI_TIMEOUT_MS = 30000;
 // one. C hold is handled separately as the power-off gesture.
 enum class AccountButton { None, Confirm, Next, Previous };
 
+// Six-digit PIN as shown for BLE pairing. Leading zeros are significant.
+inline std::string formatPairingPasskey(uint32_t passkey) {
+  const std::string digits = std::to_string(passkey % 1000000);
+  return std::string(6 - digits.size(), '0') + digits;
+}
+
 constexpr AccountButton accountButton(int buttonIndex) {
   return buttonIndex == 0
              ? AccountButton::Confirm
@@ -40,6 +46,10 @@ class Ui {
                                          const std::string& user) = 0;
   virtual int selectAccount(const std::vector<std::string>& names) = 0;
   virtual void showStatus(const std::string& text) = 0;
+  // BLE pairing PIN. Default no-ops keep reject-only and non-displaying
+  // implementations valid.
+  virtual void showPairingPasskey(uint32_t passkey) { (void)passkey; }
+  virtual void clearPairingPasskey() {}
   // Return to the neutral idle screen with the waiting hint once a CTAP
   // operation has left its interactive phase. Default no-op keeps
   // non-displaying Ui implementations valid.

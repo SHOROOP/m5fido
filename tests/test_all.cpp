@@ -5483,6 +5483,24 @@ void test_statusformat_low_battery_threshold(void) {
   TEST_ASSERT_FALSE(ui::batteryLevelIsLow(100));
 }
 
+void test_pairing_passkey_format(void) {
+  TEST_ASSERT_EQUAL_STRING("000123", ui::formatPairingPasskey(123).c_str());
+  TEST_ASSERT_EQUAL_STRING("999999", ui::formatPairingPasskey(999999).c_str());
+  TEST_ASSERT_EQUAL_STRING("000000", ui::formatPairingPasskey(1000000).c_str());
+}
+
+void test_fakeui_pairing_passkey_show_and_clear(void) {
+  ui::FakeUi ui;
+  TEST_ASSERT_FALSE(ui.passkeyVisible);
+  ui.showPairingPasskey(424242);
+  TEST_ASSERT_TRUE(ui.passkeyVisible);
+  TEST_ASSERT_EQUAL_UINT32(424242, ui.lastPasskey);
+  TEST_ASSERT_EQUAL_INT(1, ui.passkeyShows);
+  ui.clearPairingPasskey();
+  TEST_ASSERT_FALSE(ui.passkeyVisible);
+  TEST_ASSERT_EQUAL_INT(1, ui.passkeyClears);
+}
+
 void test_statusformat_ble_state_labels(void) {
   TEST_ASSERT_EQUAL_STRING("advertising", ui::bleStateLabel(false));
   TEST_ASSERT_EQUAL_STRING("connected", ui::bleStateLabel(true));
@@ -6408,6 +6426,8 @@ int main(int, char **) {
   RUN_TEST(test_ui_timeout_and_cancel);
   RUN_TEST(test_account_button_map);
   RUN_TEST(test_ui_select_account_index_convention);
+  RUN_TEST(test_pairing_passkey_format);
+  RUN_TEST(test_fakeui_pairing_passkey_show_and_clear);
   RUN_TEST(test_statusformat_battery_percent);
   RUN_TEST(test_statusformat_low_battery_threshold);
   RUN_TEST(test_statusformat_ble_state_labels);

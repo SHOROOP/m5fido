@@ -227,6 +227,17 @@ class FakeUi : public Ui {
 
   void showIdle() override { ++idleCalls; }
 
+  void showPairingPasskey(uint32_t passkey) override {
+    passkeyVisible = true;
+    lastPasskey = passkey;
+    ++passkeyShows;
+  }
+
+  void clearPairingPasskey() override {
+    passkeyVisible = false;
+    ++passkeyClears;
+  }
+
   UiResult defaultResult;
   int selection;
   int calls;
@@ -237,6 +248,10 @@ class FakeUi : public Ui {
   std::vector<std::string> statuses;
   std::vector<UiResult> script;
   unsigned idleCalls = 0;
+  uint32_t lastPasskey = 0;
+  int passkeyShows = 0;
+  int passkeyClears = 0;
+  bool passkeyVisible = false;
 
  private:
   UiResult takeResult() {
