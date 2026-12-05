@@ -147,6 +147,12 @@ class FallbackUi final : public ui::Ui {
 
   void showIdle() override { active().showIdle(); }
 
+  void showPairingPasskey(uint32_t passkey) override {
+    active().showPairingPasskey(passkey);
+  }
+
+  void clearPairingPasskey() override { active().clearPairingPasskey(); }
+
  private:
   ui::Ui& active() { return usePrimary_ ? primary_ : fallback_; }
 
@@ -232,7 +238,14 @@ void setup() {
     return;
   }
   authenticator.markBootReady();
-  ble.begin();
+  const bool clearLegacyBonds = !settingsStore.bleBondsMigrated();
+  if (!ble.begin(clearLegacyBonds)) {
+    Serial.println("FIDO: legacy BLE bonds not removed; BLE disabled");
+    return;
+  }
+  if (clearLegacyBonds && !settingsStore.saveBleBondsMigrated(true)) {
+    Serial.println("FIDO: BLE bond migration flag not saved; will retry");
+  }
   bleStarted = true;
 #endif
 }

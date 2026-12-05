@@ -68,7 +68,9 @@ class FidoBle {
 
   // Creates the GATT service/characteristics, configures pairing and MTU and
   // starts advertising. Call once from setup() after Serial.begin().
-  void begin();
+  // clearLegacyBonds removes every stored bond first (one-time upgrade from
+  // just-works pairing); if removal fails, BLE stays off and false is returned.
+  bool begin(bool clearLegacyBonds = false);
 
   // Drains queued requests. Call on every Arduino loop() iteration.
   void loop();
@@ -100,6 +102,10 @@ class FidoBle {
 
   // Splits a status payload into on-air fragments and notifies each one.
   void sendResponse(uint8_t cmd, const util::Bytes& payload);
+
+  // Removes every stored bond. Any read/remove error returns false so the
+  // caller can retry the migration on the next boot.
+  bool removeAllBonds();
 };
 
 // Returns the most recently constructed live FidoBle, or nullptr. Used by M5Ui

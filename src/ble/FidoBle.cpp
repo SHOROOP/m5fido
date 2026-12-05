@@ -61,6 +61,11 @@ struct FidoBle::Impl {
   SecurityCallbacks* securityCallbacks;
   ui::Ui* ui;
   std::atomic<bool> pairingFailed;
+  // BLE-task -> main-task handoff for the pairing PIN screen. The passkey is
+  // never logged; it lives only between onPassKeyNotify and the UI draw.
+  std::atomic<uint32_t> passkey;
+  std::atomic<bool> showPasskey;
+  std::atomic<bool> hidePasskey;
   // Idle disconnects have no queued CANCEL to dispatch; loop() consumes this
   // flag on the main task and cancels CTAP state there.
   std::atomic<bool> disconnectCancel;
@@ -182,6 +187,7 @@ struct FidoBle::Impl {
   }
 
   void onDisconnect() {
+    hidePasskey.store(true);
     std::lock_guard<std::mutex> lock(stateMutex);
     assembler.reset();
     while (!requests.empty()) {
@@ -237,22 +243,30 @@ class ControlPointCallbacks : public BLECharacteristicCallbacks {
   FidoBle::Impl& impl_;
 };
 
-// Pairing is encrypted-only (no MITM): the device has no passkey UI, so the
-// IO capability is "no input/no output". No passkey, PIN or key material is
-// logged here.
+// Display-only passkey entry: the stack generates the PIN and shows it here.
+// A failed or non-MITM authentication is reported as a pairing failure.
 class SecurityCallbacks : public BLESecurityCallbacks {
  public:
   explicit SecurityCallbacks(FidoBle::Impl& impl) : impl_(impl) {}
 
-  uint32_t onPassKeyRequest() override { return 0; }
-  void onPassKeyNotify(uint32_t) override {}
+  // ESP_IO_CAP_OUT never requests a PIN from the device; treat it as an error.
+  uint32_t onPassKeyRequest() override {
+    impl_.pairingFailed = true;
+    return 0;
+  }
+  void onPassKeyNotify(uint32_t passkey) override {
+    impl_.passkey = passkey;
+    impl_.showPasskey = true;
+  }
   bool onSecurityRequest() override { return true; }
   void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) override {
-    if (!cmpl.success) {
+    impl_.hidePasskey = true;
+    if (!pairingBondUsable(cmpl.success, cmpl.auth_mode)) {
       impl_.pairingFailed = true;
     }
   }
-  bool onConfirmPIN(uint32_t) override { return true; }
+  // Numeric comparison is not used with ESP_IO_CAP_OUT.
+  bool onConfirmPIN(uint32_t) override { return false; }
 
  private:
   FidoBle::Impl& impl_;
@@ -270,6 +284,9 @@ FidoBle::Impl::Impl(fido2::Authenticator& auth)
       securityCallbacks(new SecurityCallbacks(*this)),
       ui(nullptr),
       pairingFailed(false),
+      passkey(0),
+      showPasskey(false),
+      hidePasskey(false),
       disconnectCancel(false),
       connectedPeer(),
       peerConnected(false),
@@ -308,7 +325,7 @@ bool FidoBle::consumeCancelRequest() {
   return true;
 }
 
-void FidoBle::begin() {
+bool FidoBle::begin(bool clearLegacyBonds) {
   BLEDevice::init(kDeviceName);
   BLEDevice::setEncryptionLevel(
       static_cast<esp_ble_sec_act_t>(kFidoPairingEncryptionLevel));
@@ -322,6 +339,11 @@ void FidoBle::begin() {
   pairing.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
   pairing.setRespEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
   pairing.setKeySize(16);
+
+  if (clearLegacyBonds && !removeAllBonds()) {
+    Serial.println("BLE: legacy bond removal failed; BLE disabled");
+    return false;
+  }
 
   // BLEDevice::setMTU exists in espressif32@6.7.0 ( BleDevice.h ); it sets the
   // local ATT MTU used during negotiation. 517 leaves 514 payload bytes, so a
@@ -372,6 +394,24 @@ void FidoBle::begin() {
   advertising->addServiceUUID(BLEUUID(static_cast<uint16_t>(0xFFFD)));
   advertising->setAppearance(0x0000);
   advertising->start();
+  return true;
+}
+
+bool FidoBle::removeAllBonds() {
+  int count = esp_ble_get_bond_device_num();
+  if (count <= 0) {
+    return true;
+  }
+  std::vector<esp_ble_bond_dev_t> devices(static_cast<size_t>(count));
+  if (esp_ble_get_bond_device_list(&count, devices.data()) != ESP_OK) {
+    return false;
+  }
+  for (int i = 0; i < count; ++i) {
+    if (esp_ble_remove_bond_device(devices[i].bd_addr) != ESP_OK) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void FidoBle::loop() {
@@ -452,9 +492,17 @@ void FidoBle::loop() {
     }
   }
   // Draw last: CTAP handlers use IdleGuard and would otherwise repaint over
-  // the pairing warning in the same loop iteration.
-  if (impl_->pairingFailed.exchange(false) && impl_->ui != nullptr) {
-    impl_->ui->showStatus("Pairing failed - re-pair");
+  // the pairing screen or warning in the same loop iteration.
+  if (impl_->ui != nullptr) {
+    if (impl_->hidePasskey.exchange(false)) {
+      impl_->ui->clearPairingPasskey();
+    }
+    if (impl_->showPasskey.exchange(false)) {
+      impl_->ui->showPairingPasskey(impl_->passkey.load());
+    }
+    if (impl_->pairingFailed.exchange(false)) {
+      impl_->ui->showStatus("Pairing failed - re-pair");
+    }
   }
 }
 
