@@ -20,11 +20,21 @@ namespace fido_ble {
 // espressif32 2.0.x SDK. Plain bits keep the native test Arduino-free.
 constexpr uint32_t kFidoGattPermissions = (1u << 1) | (1u << 5);
 
-// ESP_BLE_SEC_ENCRYPT and ESP_LE_AUTH_REQ_SC_BOND from core 2.0.x. No MITM
-// bit: there is no passkey UI, so bonding must succeed through encryption
-// alone instead of requiring a display/keyboard the device does not have.
+// ESP_BLE_SEC_ENCRYPT and ESP_LE_AUTH_REQ_SC_MITM_BOND from core 2.0.x.
+// Display-only passkey entry: the BLE stack generates a 6-digit PIN, the device
+// shows it, and the host asks the user to type it, so pairing cannot complete
+// without MITM protection.
 constexpr uint32_t kFidoPairingEncryptionLevel = 1;
-constexpr uint8_t kFidoPairingAuthMode = 0x09;
+constexpr uint8_t kFidoPairingAuthMode = 0x0D;
+// ESP_IO_CAP_OUT (DisplayOnly) and ESP_LE_AUTH_REQ_MITM as plain bits, so the
+// native tests stay Arduino-free.
+constexpr uint8_t kFidoPairingIoCapability = 0;
+constexpr uint8_t kFidoAuthMitmBit = 0x04;
+
+// A bond is only usable when pairing both succeeded and negotiated MITM.
+inline bool pairingBondUsable(bool success, uint8_t authMode) {
+  return success && (authMode & kFidoAuthMitmBit) != 0;
+}
 
 constexpr size_t kDefaultFragmentSize = 20;  // ATT_MTU 23 minus 3 bytes.
 constexpr uint16_t kDefaultAttMtu = 23;

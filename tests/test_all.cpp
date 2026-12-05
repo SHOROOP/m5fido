@@ -5550,12 +5550,20 @@ void test_fidoble_fido_characteristics_require_encryption(void) {
                            fido_ble::kFidoGattPermissions);
 }
 
-void test_fidoble_pairing_requests_encryption_without_mitm(void) {
+void test_fidoble_pairing_requests_mitm_with_display(void) {
   TEST_ASSERT_EQUAL_UINT32(1, fido_ble::kFidoPairingEncryptionLevel);
-  TEST_ASSERT_EQUAL_UINT8(0x09, fido_ble::kFidoPairingAuthMode);
-  TEST_ASSERT_EQUAL_UINT8(0, fido_ble::kFidoPairingAuthMode & 0x04);  // no MITM
+  TEST_ASSERT_EQUAL_UINT8(0x0D, fido_ble::kFidoPairingAuthMode);
+  TEST_ASSERT_EQUAL_UINT8(0x04, fido_ble::kFidoPairingAuthMode & 0x04);  // MITM
   TEST_ASSERT_EQUAL_UINT8(0x08, fido_ble::kFidoPairingAuthMode & 0x08);  // SC
   TEST_ASSERT_EQUAL_UINT8(0x01, fido_ble::kFidoPairingAuthMode & 0x01);  // bond
+  // ESP_IO_CAP_OUT (DisplayOnly) is 0 in the pinned core 2.0.x.
+  TEST_ASSERT_EQUAL_UINT8(0, fido_ble::kFidoPairingIoCapability);
+}
+
+void test_fidoble_pairing_requires_mitm(void) {
+  TEST_ASSERT_TRUE(fido_ble::pairingBondUsable(true, 0x0D));
+  TEST_ASSERT_FALSE(fido_ble::pairingBondUsable(true, 0x09));  // just-works
+  TEST_ASSERT_FALSE(fido_ble::pairingBondUsable(false, 0x0D));
 }
 
 void test_fidoble_fragment_size_from_mtu(void) {
@@ -6431,7 +6439,8 @@ int main(int, char **) {
   RUN_TEST(test_ctap_is_cancel_request_reordered_map);
   RUN_TEST(test_fidoble_consume_cancel_request_is_bool);
   RUN_TEST(test_fidoble_fido_characteristics_require_encryption);
-  RUN_TEST(test_fidoble_pairing_requests_encryption_without_mitm);
+  RUN_TEST(test_fidoble_pairing_requests_mitm_with_display);
+  RUN_TEST(test_fidoble_pairing_requires_mitm);
   RUN_TEST(test_fidoble_fragment_size_from_mtu);
   RUN_TEST(test_fidoble_queue_full_boundary);
   return UNITY_END();

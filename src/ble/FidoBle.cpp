@@ -315,7 +315,8 @@ void FidoBle::begin() {
   BLEDevice::setSecurityCallbacks(impl_->securityCallbacks);
 
   BLESecurity pairing;
-  pairing.setCapability(ESP_IO_CAP_NONE);
+  pairing.setCapability(
+      static_cast<esp_ble_io_cap_t>(kFidoPairingIoCapability));
   pairing.setAuthenticationMode(
       static_cast<esp_ble_auth_req_t>(kFidoPairingAuthMode));
   pairing.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
