@@ -114,7 +114,7 @@ it destroys the device secret, PIN state, credentials and BLE bonds.
 
 ## Testing
 
-Native tests do not need a board (143 test cases, including
+Native tests do not need a board (183 test cases, including
 `test_dispatch_selection`). On Windows, add MinGW-w64 to `PATH` first:
 
 ```powershell
@@ -171,9 +171,11 @@ prints hex. Expected values: Length `02 00`, Revision `20`, cmd `0x83`, status
 checks passed.
 
 Registration and authentication were verified on real hardware with
-Windows/Chrome on `webauthn.me` and `webauthn.io`. The PIN flow and the on-device
-self-test have not been exercised on hardware; buildability and
-`python -m py_compile tools/ctap_probe.py` were verified.
+Windows/Chrome on `webauthn.me` and `webauthn.io`, including BLE pairing
+with the on-screen PIN (one-time legacy bond removal, wrong-PIN rejection
+and re-pairing). The on-device self-test has not been exercised on
+hardware; buildability and `python -m py_compile tools/ctap_probe.py`
+were verified.
 
 ## Project structure
 
@@ -181,7 +183,9 @@ self-test have not been exercised on hardware; buildability and
 - `src/cbor/`, `src/ctap/` — CBOR codec and CTAP2 parser/dispatcher.
 - `src/crypto/`, `src/storage/` — mbedTLS crypto, NVS backend and credential store.
 - `src/fido2/` — authenticator logic (`makeCredential`, `getAssertion`, `clientPIN`, `reset`, `selection`).
+- `src/settings/` — settings store (orientation, sound, BLE bond migration) and account management.
 - `src/ui/` — M5Unified UI and the hardware-independent `Ui` interface.
+- `src/util/` — shared byte helpers and the CTAP cancel flag.
 - `tests/` — native Unity tests and fakes; `tools/ctap_probe.py` — BLE smoke test.
 - `platformio.ini` — `native`, `m5stack-stickc-plus2` and `selftest` environments.
 
