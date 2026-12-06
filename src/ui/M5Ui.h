@@ -7,6 +7,7 @@
 #include "../settings/CredentialAccountManager.h"
 #include "../settings/Settings.h"
 #include "PromptCueGate.h"
+#include "StatusFormat.h"
 #include "Ui.h"
 
 namespace ui {
@@ -91,7 +92,7 @@ class M5Ui final : public Ui {
   std::string badge_;
   std::vector<std::string> lines_;
   std::string footer_;
-  int batteryLevel_ = -1;
+  BatteryLevelFilter batteryFilter_;
   bool bleConnected_ = false;
   uint32_t lastChrome_ = 0;
   uint32_t statusShownAtMs_ = 0;

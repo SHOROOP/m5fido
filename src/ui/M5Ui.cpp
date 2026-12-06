@@ -397,13 +397,13 @@ void M5Ui::drawStatusBar() {
   M5.Display.print(ui::bleStateLabel(bleConnected_));
 
   const uint32_t color =
-      batteryLevel_ < 0 || batteryLevel_ > 100
+      batteryFilter_.shown < 0 || batteryFilter_.shown > 100
           ? kDim
-          : (ui::batteryLevelIsLow(batteryLevel_) ? kRed : kGreen);
+          : (ui::batteryLevelIsLow(batteryFilter_.shown) ? kRed : kGreen);
   const int batteryX = width - 42;
-  drawBatteryIcon(batteryX, 4, batteryLevel_, color);
+  drawBatteryIcon(batteryX, 4, batteryFilter_.shown, color);
   M5.Display.setCursor(batteryX + 16, 4);
-  M5.Display.print(ui::formatBatteryPercent(batteryLevel_).c_str());
+  M5.Display.print(ui::formatBatteryPercent(batteryFilter_.shown).c_str());
 }
 
 void M5Ui::drawChrome() {
@@ -507,7 +507,8 @@ void M5Ui::drawScreen() {
 }
 
 void M5Ui::syncChrome() {
-  batteryLevel_ = static_cast<int>(M5.Power.getBatteryLevel());
+  (void)ui::batteryFilterUpdate(
+      batteryFilter_, static_cast<int>(M5.Power.getBatteryLevel()));
   const fido_ble::FidoBle* ble = fido_ble::activeInstance();
   bleConnected_ = ble != nullptr && ble->connected();
 }
@@ -519,14 +520,14 @@ void M5Ui::redraw() {
 
 void M5Ui::refreshChrome() {
   const fido_ble::FidoBle* ble = fido_ble::activeInstance();
-  const ui::StatusSnapshot current{
-      static_cast<int>(M5.Power.getBatteryLevel()),
-      ble != nullptr && ble->connected()};
-  if (ui::statusSnapshotChanged({batteryLevel_, bleConnected_}, current)) {
-    batteryLevel_ = current.batteryLevel;
-    bleConnected_ = current.bleConnected;
-    // Only the indicators changed; redrawing the whole screen here would blank
-    // the confirmation card every time the battery reading jitters.
+  const bool connected = ble != nullptr && ble->connected();
+  // BLE is a clean stack flag: repaint the bar within one poll of a
+  // connect/disconnect. The battery percent passes the hysteresis filter.
+  const bool bleChanged = connected != bleConnected_;
+  const bool batteryChanged = ui::batteryFilterUpdate(
+      batteryFilter_, static_cast<int>(M5.Power.getBatteryLevel()));
+  if (bleChanged || batteryChanged) {
+    bleConnected_ = connected;
     drawStatusBar();
   }
 }

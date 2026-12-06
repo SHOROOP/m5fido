@@ -151,20 +151,6 @@ inline bool statusScreenExpired(uint32_t now, uint32_t shownAt) {
   return statusRefreshDue(now, shownAt, kStatusDisplayMs);
 }
 
-// What the bar paints: only these two values can change without a screen
-// redraw. A disconnect after a CTAP response must repaint just as a battery
-// change does.
-struct StatusSnapshot {
-  int batteryLevel;
-  bool bleConnected;
-};
-
-inline bool statusSnapshotChanged(const StatusSnapshot& cached,
-                                  const StatusSnapshot& current) {
-  return cached.batteryLevel != current.batteryLevel ||
-         cached.bleConnected != current.bleConnected;
-}
-
 // The battery percent comes from a single unfiltered ADC shot and jitters
 // ±1-2% under BLE load; 1% is only 8.5 mV. Adopt a new value only after it
 // holds for kBatteryStableSamples consecutive samples (3 s at the 100 ms

@@ -5527,20 +5527,6 @@ void test_status_screen_expires_after_five_seconds(void) {
   TEST_ASSERT_FALSE(ui::statusScreenExpired(0, 0xFFFFEC79u));
 }
 
-void test_status_snapshot_changed_detects_ble_disconnect(void) {
-  const ui::StatusSnapshot connected{87, true};
-  const ui::StatusSnapshot disconnected{87, false};
-  TEST_ASSERT_TRUE(ui::statusSnapshotChanged(connected, disconnected));
-  TEST_ASSERT_FALSE(ui::statusSnapshotChanged(disconnected, disconnected));
-  TEST_ASSERT_TRUE(ui::statusSnapshotChanged(disconnected, connected));
-}
-
-void test_status_snapshot_changed_detects_battery_change(void) {
-  TEST_ASSERT_FALSE(ui::statusSnapshotChanged({-1, false}, {-1, false}));
-  TEST_ASSERT_TRUE(ui::statusSnapshotChanged({-1, false}, {0, false}));
-  TEST_ASSERT_TRUE(ui::statusSnapshotChanged({100, true}, {99, true}));
-}
-
 void test_battery_filter_adopts_first_valid_reading(void) {
   ui::BatteryLevelFilter f;
   TEST_ASSERT_TRUE(ui::batteryFilterUpdate(f, 87));
@@ -6508,8 +6494,6 @@ int main(int, char **) {
   RUN_TEST(test_status_refresh_due_uses_its_own_interval);
   RUN_TEST(test_status_refresh_due_survives_millis_wrap);
   RUN_TEST(test_status_screen_expires_after_five_seconds);
-  RUN_TEST(test_status_snapshot_changed_detects_ble_disconnect);
-  RUN_TEST(test_status_snapshot_changed_detects_battery_change);
   RUN_TEST(test_battery_filter_adopts_first_valid_reading);
   RUN_TEST(test_battery_filter_ignores_single_percent_jitter);
   RUN_TEST(test_battery_filter_adopts_stable_value_after_interval);
