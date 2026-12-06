@@ -165,6 +165,52 @@ inline bool statusSnapshotChanged(const StatusSnapshot& cached,
          cached.bleConnected != current.bleConnected;
 }
 
+// The battery percent comes from a single unfiltered ADC shot and jitters
+// ±1-2% under BLE load; 1% is only 8.5 mV. Adopt a new value only after it
+// holds for kBatteryStableSamples consecutive samples (3 s at the 100 ms
+// poll), or immediately on a swing of kBatteryJumpPercent (charger events).
+// Error readings (raw < 0) never take the fast path, so a single ADC glitch
+// cannot blank the bar to "--".
+struct BatteryLevelFilter {
+  int shown = -1;
+  int candidate = -1;
+  uint8_t stable = 0;
+};
+
+constexpr uint8_t kBatteryStableSamples = 30;
+constexpr int kBatteryJumpPercent = 10;
+
+inline bool batteryFilterUpdate(BatteryLevelFilter& f, int raw) {
+  if (f.shown < 0 && raw >= 0) {
+    f.shown = raw;
+    f.candidate = raw;
+    f.stable = 0;
+    return true;
+  }
+  if (raw == f.shown) {
+    f.candidate = f.shown;
+    f.stable = 0;
+    return false;
+  }
+  if (raw == f.candidate) {
+    if (f.stable < 255) {
+      ++f.stable;
+    }
+  } else {
+    f.candidate = raw;
+    f.stable = 1;
+  }
+  const int delta = raw > f.shown ? raw - f.shown : f.shown - raw;
+  if (f.stable >= kBatteryStableSamples ||
+      (raw >= 0 && delta >= kBatteryJumpPercent)) {
+    f.shown = raw;
+    f.candidate = raw;
+    f.stable = 0;
+    return true;
+  }
+  return false;
+}
+
 // A hold that began while a CTAP screen was active must not open settings on
 // release after that screen closes. `holdBlocked` stays set until A is seen
 // released with no pending hold event.

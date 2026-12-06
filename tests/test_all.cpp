@@ -5541,6 +5541,78 @@ void test_status_snapshot_changed_detects_battery_change(void) {
   TEST_ASSERT_TRUE(ui::statusSnapshotChanged({100, true}, {99, true}));
 }
 
+void test_battery_filter_adopts_first_valid_reading(void) {
+  ui::BatteryLevelFilter f;
+  TEST_ASSERT_TRUE(ui::batteryFilterUpdate(f, 87));
+  TEST_ASSERT_EQUAL_INT(87, f.shown);
+}
+
+void test_battery_filter_ignores_single_percent_jitter(void) {
+  ui::BatteryLevelFilter f;
+  ui::batteryFilterUpdate(f, 87);
+  for (int i = 0; i < 40; ++i) {
+    TEST_ASSERT_FALSE(ui::batteryFilterUpdate(f, (i % 2 == 0) ? 88 : 87));
+  }
+  TEST_ASSERT_EQUAL_INT(87, f.shown);
+}
+
+void test_battery_filter_adopts_stable_value_after_interval(void) {
+  TEST_ASSERT_EQUAL_UINT8(30, ui::kBatteryStableSamples);
+  ui::BatteryLevelFilter f;
+  ui::batteryFilterUpdate(f, 87);
+  for (int i = 0; i < 29; ++i) {
+    TEST_ASSERT_FALSE(ui::batteryFilterUpdate(f, 86));
+  }
+  TEST_ASSERT_TRUE(ui::batteryFilterUpdate(f, 86));
+  TEST_ASSERT_EQUAL_INT(86, f.shown);
+}
+
+void test_battery_filter_resets_stability_when_reading_returns(void) {
+  ui::BatteryLevelFilter f;
+  ui::batteryFilterUpdate(f, 87);
+  for (int i = 0; i < 29; ++i) { ui::batteryFilterUpdate(f, 86); }
+  TEST_ASSERT_FALSE(ui::batteryFilterUpdate(f, 87));
+  for (int i = 0; i < 29; ++i) {
+    TEST_ASSERT_FALSE(ui::batteryFilterUpdate(f, 86));
+  }
+  TEST_ASSERT_TRUE(ui::batteryFilterUpdate(f, 86));
+}
+
+void test_battery_filter_adopts_large_jump_immediately(void) {
+  TEST_ASSERT_EQUAL_INT(10, ui::kBatteryJumpPercent);
+  ui::BatteryLevelFilter f;
+  ui::batteryFilterUpdate(f, 87);
+  TEST_ASSERT_TRUE(ui::batteryFilterUpdate(f, 97));
+  TEST_ASSERT_TRUE(ui::batteryFilterUpdate(f, 10));
+}
+
+void test_battery_filter_small_change_waits_for_stability(void) {
+  ui::BatteryLevelFilter f;
+  ui::batteryFilterUpdate(f, 87);
+  TEST_ASSERT_FALSE(ui::batteryFilterUpdate(f, 85));
+  TEST_ASSERT_FALSE(ui::batteryFilterUpdate(f, 96));
+  TEST_ASSERT_EQUAL_INT(87, f.shown);
+}
+
+void test_battery_filter_error_reading_needs_stability(void) {
+  ui::BatteryLevelFilter f;
+  ui::batteryFilterUpdate(f, 87);
+  TEST_ASSERT_FALSE(ui::batteryFilterUpdate(f, -1));
+  TEST_ASSERT_EQUAL_INT(87, f.shown);
+  for (int i = 0; i < 28; ++i) { ui::batteryFilterUpdate(f, -1); }
+  TEST_ASSERT_EQUAL_INT(87, f.shown);
+  TEST_ASSERT_TRUE(ui::batteryFilterUpdate(f, -1));
+  TEST_ASSERT_EQUAL_INT(-1, f.shown);
+}
+
+void test_battery_filter_stays_unknown_on_repeated_errors(void) {
+  ui::BatteryLevelFilter f;
+  for (int i = 0; i < 40; ++i) {
+    TEST_ASSERT_FALSE(ui::batteryFilterUpdate(f, -1));
+  }
+  TEST_ASSERT_EQUAL_INT(-1, f.shown);
+}
+
 void test_fidoble_connected_is_const_bool_query(void) {
   TEST_ASSERT_TRUE(HasConstBoolConnected<fido_ble::FidoBle>::value);
 }
@@ -6438,6 +6510,14 @@ int main(int, char **) {
   RUN_TEST(test_status_screen_expires_after_five_seconds);
   RUN_TEST(test_status_snapshot_changed_detects_ble_disconnect);
   RUN_TEST(test_status_snapshot_changed_detects_battery_change);
+  RUN_TEST(test_battery_filter_adopts_first_valid_reading);
+  RUN_TEST(test_battery_filter_ignores_single_percent_jitter);
+  RUN_TEST(test_battery_filter_adopts_stable_value_after_interval);
+  RUN_TEST(test_battery_filter_resets_stability_when_reading_returns);
+  RUN_TEST(test_battery_filter_adopts_large_jump_immediately);
+  RUN_TEST(test_battery_filter_small_change_waits_for_stability);
+  RUN_TEST(test_battery_filter_error_reading_needs_stability);
+  RUN_TEST(test_battery_filter_stays_unknown_on_repeated_errors);
   RUN_TEST(test_idle_footer_has_settings_hint);
   RUN_TEST(test_fidoble_connected_is_const_bool_query);
   RUN_TEST(test_statusformat_card_rect_both_orientations);
