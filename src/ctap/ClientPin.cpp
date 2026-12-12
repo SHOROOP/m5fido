@@ -23,18 +23,6 @@ util::ByteSpan cpSpan(const util::Bytes& bytes) {
   return util::ByteSpan(bytes.data(), bytes.size());
 }
 
-bool cpConstantTimeEqual(util::ByteSpan left, util::ByteSpan right) {
-  if (left.size != right.size || left.data == nullptr ||
-      right.data == nullptr) {
-    return false;
-  }
-  uint8_t difference = 0;
-  for (size_t i = 0; i < left.size; ++i) {
-    difference |= left.data[i] ^ right.data[i];
-  }
-  return difference == 0;
-}
-
 // CTAP PIN/UV auth protocol 1 cpAuthenticate(): first 16 bytes of HMAC-SHA-256.
 util::Bytes cpAuthenticate(crypto::Crypto& crypto, util::ByteSpan key,
                          util::ByteSpan message) {
@@ -49,7 +37,7 @@ bool cpVerifyAuthenticate(crypto::Crypto& crypto, util::ByteSpan key,
                         util::ByteSpan message, util::ByteSpan signature) {
   const util::Bytes expected = cpAuthenticate(crypto, key, message);
   return expected.size() == kTokenSize &&
-         cpConstantTimeEqual(cpSpan(expected), signature);
+         util::constantTimeEqual(cpSpan(expected), signature);
 }
 
 // Rebuilds 0x04 || X || Y from the platform's COSE_Key. Only the parameters

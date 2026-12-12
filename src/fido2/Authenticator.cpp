@@ -19,19 +19,6 @@ util::ByteSpan authSpanOf(const util::Bytes& bytes) {
   return util::ByteSpan(bytes.data(), bytes.size());
 }
 
-// Compare fixed-size authenticators without an early exit on mismatch.
-bool authConstantTimeEqual(util::ByteSpan left, util::ByteSpan right) {
-  if (left.size != right.size || left.data == nullptr ||
-      right.data == nullptr) {
-    return false;
-  }
-  uint8_t difference = 0;
-  for (size_t i = 0; i < left.size; ++i) {
-    difference |= left.data[i] ^ right.data[i];
-  }
-  return difference == 0;
-}
-
 }  // namespace
 
 uint32_t Authenticator::nowMs() const {
@@ -72,7 +59,7 @@ bool Authenticator::verifyPinUvAuthParam(util::ByteSpan param,
   if (mac.size() < 16) {
     return false;
   }
-  return authConstantTimeEqual(param, util::ByteSpan(mac.data(), 16));
+  return util::constantTimeEqual(param, util::ByteSpan(mac.data(), 16));
 }
 
 ctap::Status Authenticator::checkPinUvAuth(const util::Bytes& param,

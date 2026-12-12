@@ -22,6 +22,7 @@ class MbedTlsCrypto : public Crypto {
   MbedTlsCrypto& operator=(const MbedTlsCrypto&) = delete;
 
   util::Bytes random(size_t size) override;
+  bool reseed();
   util::Bytes sha256(util::ByteSpan input) override;
   util::Bytes aesGcmEncrypt(util::ByteSpan key, util::ByteSpan iv, util::ByteSpan aad, util::ByteSpan plaintext) override;
   bool aesGcmDecrypt(util::ByteSpan key, util::ByteSpan iv, util::ByteSpan aad, util::ByteSpan ciphertext, util::Bytes& plaintext) override;

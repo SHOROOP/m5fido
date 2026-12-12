@@ -73,6 +73,7 @@ struct FidoBle::Impl {
   // no CTAP request is accepted from a peer without a stored bond.
   esp_bd_addr_t connectedPeer;
   bool peerConnected;
+  bool peerBonded;
   uint16_t cachedMtu_ = kDefaultAttMtu;
 
   // Guards the assembler, the request queue and the keepalive state. BLE
@@ -99,6 +100,7 @@ struct FidoBle::Impl {
     std::memcpy(connectedPeer, param->connect.remote_bda,
                 sizeof(connectedPeer));
     peerConnected = true;
+    peerBonded = false;
     cachedMtu_ = kDefaultAttMtu;
   }
 
@@ -110,25 +112,27 @@ struct FidoBle::Impl {
     cachedMtu_ = param->mtu.mtu;
   }
 
-  bool peerIsBonded() const {
+  bool peerIsBonded() {
     if (!peerConnected) {
       return false;
     }
-    int count = esp_ble_get_bond_device_num();
-    if (count <= 0) {
-      return false;
-    }
-    std::vector<esp_ble_bond_dev_t> devices(static_cast<size_t>(count));
-    if (esp_ble_get_bond_device_list(&count, devices.data()) != ESP_OK) {
-      return false;
-    }
-    for (int i = 0; i < count; ++i) {
-      if (std::memcmp(devices[i].bd_addr, connectedPeer,
-                      sizeof(connectedPeer)) == 0) {
-        return true;
+    return cachedBond(peerBonded, [this] {
+      int count = esp_ble_get_bond_device_num();
+      if (count <= 0) {
+        return false;
       }
-    }
-    return false;
+      std::vector<esp_ble_bond_dev_t> devices(static_cast<size_t>(count));
+      if (esp_ble_get_bond_device_list(&count, devices.data()) != ESP_OK) {
+        return false;
+      }
+      for (int i = 0; i < count; ++i) {
+        if (std::memcmp(devices[i].bd_addr, connectedPeer,
+                        sizeof(connectedPeer)) == 0) {
+          return true;
+        }
+      }
+      return false;
+    });
   }
 
   void onControlPointWrite(const uint8_t* data, size_t size) {
@@ -197,6 +201,7 @@ struct FidoBle::Impl {
     keepaliveActive = false;
     restartAdvertising = true;
     peerConnected = false;
+    peerBonded = false;
     cachedMtu_ = kDefaultAttMtu;
     std::memset(connectedPeer, 0, sizeof(connectedPeer));
     hostCancel.request();
@@ -265,6 +270,7 @@ class SecurityCallbacks : public BLESecurityCallbacks {
   }
   bool onSecurityRequest() override { return true; }
   void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) override {
+    impl_.peerBonded = false;
     // The completion ends this attempt: drop the PIN before the main task can
     // draw a new one, and clear the value itself.
     impl_.showPasskey = false;
@@ -299,6 +305,7 @@ FidoBle::Impl::Impl(fido2::Authenticator& auth)
       disconnectCancel(false),
       connectedPeer(),
       peerConnected(false),
+      peerBonded(false),
       restartAdvertising(false),
       keepaliveActive(false),
       droppedRequests(0) {}
@@ -334,8 +341,9 @@ bool FidoBle::consumeCancelRequest() {
   return true;
 }
 
+void FidoBle::initRadio() { BLEDevice::init(kDeviceName); }
+
 bool FidoBle::begin(bool clearLegacyBonds) {
-  BLEDevice::init(kDeviceName);
   BLEDevice::setEncryptionLevel(
       static_cast<esp_ble_sec_act_t>(kFidoPairingEncryptionLevel));
   BLEDevice::setSecurityCallbacks(impl_->securityCallbacks);
@@ -453,24 +461,22 @@ void FidoBle::loop() {
     Serial.printf("BLE: request queue full, %u frame(s) dropped\n",
                   static_cast<unsigned>(dropped));
   }
-  while (!pending.empty()) {
-    const Request request = std::move(pending.front());
-    pending.pop();
-
+  const bool completed = drainRequests(pending, impl_->disconnectCancel,
+                                      [this](Request request) {
     if (request.cmd == CMD_CANCEL || request.cancel) {
       // No reply on the status characteristic: a cancel closes the pending
       // prompt via the atomic flag and must not produce a second success.
       impl_->auth.cancel();
-      continue;
+      return;
     }
     if (request.cmd == CMD_PING) {
       sendResponse(CMD_PING, request.payload);
-      continue;
+      return;
     }
     if (request.cmd != CMD_MSG) {
       // KEEPALIVE from the client and unknown commands are outgoing-only or
       // unsupported; neither produces a response.
-      continue;
+      return;
     }
 
     {
@@ -499,6 +505,9 @@ void FidoBle::loop() {
       const util::Bytes error = {ctap::statusCode(status)};
       sendResponse(CMD_ERROR, error);
     }
+  });
+  if (!completed) {
+    impl_->auth.cancel();
   }
   if (dropped != 0) {
     const util::Bytes error = {ctap::statusCode(ctap::Status::NOT_ALLOWED)};

@@ -3,7 +3,7 @@
 
 Install the only dependency:
 
-    python -m pip install bleak
+    python -m pip install "bleak>=1.0"
 
 Run (optionally pass the device name or its BLE address):
 
@@ -11,11 +11,13 @@ Run (optionally pass the device name or its BLE address):
     python tools/ctap_probe.py "M5Stick FIDO2"
     python tools/ctap_probe.py AA:BB:CC:DD:EE:FF
 
-The script connects over standard FIDO GATT, reads Control Point Length and
-Service Revision, sends one CTAP2 authenticatorGetInfo request in a CMD_MSG
-initiating frame, reassembles the fragmented status notification and checks
-that the response advertises FIDO_2_0, BLE transport and ES256 (alg -7).
-It sends no PIN, credential or other sensitive data.
+The script connects and pairs over standard FIDO GATT, reads Control Point
+Length and Service Revision, sends one CTAP2 authenticatorGetInfo request in a
+CMD_MSG initiating frame, reassembles the fragmented status notification and
+checks that the response advertises FIDO_2_0, BLE transport and ES256 (alg -7).
+It sends no PIN, credential or other sensitive data. On Windows, the OS can
+own the FIDO service 0xFFFD and deny direct GATT access; use Linux/BlueZ if
+that occurs.
 """
 
 import argparse
@@ -120,7 +122,7 @@ async def probe(target):
     shown = getattr(device, "address", None) or str(device)
     print("Connecting to %s ..." % shown)
 
-    async with BleakClient(device, timeout=10.0) as client:
+    async with BleakClient(device, timeout=30.0, pair=True) as client:
         length_raw = bytes(await client.read_gatt_char(LENGTH_UUID))
         revision_raw = bytes(await client.read_gatt_char(REVISION_UUID))
         print("Control Point Length: %s" % length_raw.hex(" "))

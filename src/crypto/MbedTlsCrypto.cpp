@@ -54,6 +54,11 @@ MbedTlsCrypto::~MbedTlsCrypto() {
   mbedtls_ctr_drbg_free(&ctr_drbg_);
 }
 
+bool MbedTlsCrypto::reseed() {
+  seeded_ = mbedtls_ctr_drbg_reseed(&ctr_drbg_, nullptr, 0) == 0;
+  return seeded_;
+}
+
 util::Bytes MbedTlsCrypto::random(size_t size) {
   util::Bytes out(size, 0);
   if (size == 0) {
@@ -227,6 +232,10 @@ bool MbedTlsCrypto::ecdhP256(util::ByteSpan priv, util::ByteSpan peerPub,
     shared.assign(buf + 1, buf + 1 + kP256ScalarLength);
   }
 
+  if (d.p != nullptr) {
+    mbedtls_platform_zeroize(d.p, d.n * sizeof(mbedtls_mpi_uint));
+  }
+  mbedtls_platform_zeroize(buf, sizeof(buf));
   mbedtls_ecp_point_free(&shared_pt);
   mbedtls_ecp_point_free(&peer);
   mbedtls_mpi_free(&d);
@@ -260,6 +269,9 @@ bool MbedTlsCrypto::ecdsaSignP256(util::ByteSpan priv, util::ByteSpan hash32,
   }
   if (ok) {
     sigDer.assign(sig, sig + sig_len);
+  }
+  if (ctx.d.p != nullptr) {
+    mbedtls_platform_zeroize(ctx.d.p, ctx.d.n * sizeof(mbedtls_mpi_uint));
   }
   mbedtls_ecdsa_free(&ctx);
   return ok;

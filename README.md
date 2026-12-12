@@ -45,7 +45,7 @@ no companion app is required.
 - PlatformIO Core (CLI)
 - Python 3
 - MinGW-w64 on Windows (`gcc` / `g++` in `PATH`) for native tests
-- `python -m pip install bleak` for the BLE smoke test
+- `python -m pip install "bleak>=1.0"` for the BLE smoke test
 - Chrome/Edge on Windows or Chrome on Android
 
 ## Installation
@@ -114,7 +114,7 @@ it destroys the device secret, PIN state, credentials and BLE bonds.
 
 ## Testing
 
-Native tests do not need a board (183 test cases, including
+Native tests do not need a board (191 test cases, including
 `test_dispatch_selection`). On Windows, add MinGW-w64 to `PATH` first:
 
 ```powershell
@@ -159,10 +159,13 @@ required to see the log.
 ### Browser-free smoke test
 
 ```bash
-python -m pip install bleak
+python -m pip install "bleak>=1.0"
 python tools/ctap_probe.py
 python tools/ctap_probe.py "M5Stick FIDO2"
 ```
+
+On Windows, the OS can own the FIDO service `0xFFFD` and deny direct GATT
+access. Use Linux/BlueZ for this probe if that occurs.
 
 The script reads Length (`F1D0FFF3`) and Revision (`F1D0FFF4`), sends the
 initiating frame `83 00 03 A1 01 04` (CTAP `getInfo`), reassembles the reply and
@@ -204,16 +207,17 @@ were verified.
   Windows does not call them; a different CTAP client is needed to set a PIN.
 - `clientPIN` subcommand `0x09`
   (`getPinUvAuthTokenUsingPinWithPermissions`, CTAP 2.1) is not implemented;
-  only CTAP 2.0 `getPINToken` (`0x05`) is. There is no separate consent screen
-  for `getPINToken` and no `PIN_AUTH_BLOCKED` code (lockout is reported as
-  `PIN_BLOCKED`). Issued PIN/UV tokens are valid for 10 s after the last
-  successful use.
+  only CTAP 2.0 `getPINToken` (`0x05`) is. Set PIN, Change PIN and
+  `getPINToken` require confirmation with **A**. There is no
+  `PIN_AUTH_BLOCKED` code (lockout is reported as `PIN_BLOCKED`). Issued
+  PIN/UV tokens are valid for 60 s after the last successful use.
 - `up=false` is honoured as a silent credential probe: the assertion is signed
   without a prompt, with the UP flag clear, and without an account picker.
-  Chrome sends one such probe before the real request, so a website login shows
-  a single **A** press. Every request with `up=true` (the default when the
-  option is absent) still requires explicit approval. The UV bit is set only
-  after a valid PIN/UV token.
+  The probe does not persist a signature counter increment. Chrome sends one
+  such probe before the real request, so a website login shows a single **A**
+  press. Every request with `up=true` (the default when the option is absent)
+  still requires explicit approval. The UV bit is set only after a valid
+  PIN/UV token.
 - If `nvs_flash_init()` returns `ESP_ERR_NVS_NEW_VERSION_FOUND` or
   `ESP_ERR_NVS_NO_FREE_PAGES`, the firmware does **not** erase NVS automatically.
   BLE stays disabled and the error is printed to Serial. Recovery requires a

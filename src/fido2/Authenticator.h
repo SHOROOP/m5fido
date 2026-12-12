@@ -12,9 +12,7 @@
 
 namespace fido2 {
 
-// CTAP2 command handler. The constructor and getInfo are complete here; the
-// remaining methods are stubs to be filled in by Tasks 7-9. Signatures, member
-// references and the private state hooks below are the cross-task contract.
+// CTAP2 command handler shared by the BLE transport and native tests.
 class Authenticator {
  public:
   Authenticator(crypto::Crypto& crypto, storage::CredentialStore& store,

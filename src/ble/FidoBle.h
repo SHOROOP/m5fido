@@ -1,7 +1,10 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <queue>
+#include <utility>
 
 #include "../util/Bytes.h"
 #include "FidoFraming.h"
@@ -42,11 +45,34 @@ inline bool pairingBondUsable(bool success, uint8_t authMode) {
          (authMode & kFidoAuthScBit) != 0;
 }
 
+// Only a stored bond is cached: pairing may finish on an open connection.
+template <typename Lookup>
+bool cachedBond(bool& cached, Lookup lookup) {
+  if (!cached) {
+    cached = lookup();
+  }
+  return cached;
+}
+
 constexpr size_t kDefaultFragmentSize = 20;  // ATT_MTU 23 minus 3 bytes.
 constexpr uint16_t kDefaultAttMtu = 23;
 constexpr uint16_t kRequestedMtu = 517;  // 514-byte ATT payload, > 512.
 constexpr size_t kMaxQueuedRequests = 4;
 inline bool queueIsFull(size_t queued) { return queued >= kMaxQueuedRequests; }
+
+// Returns false on disconnect and leaves unhandled requests in the queue.
+template <typename Request, typename Handle>
+bool drainRequests(std::queue<Request>& pending, std::atomic<bool>& disconnect,
+                   Handle handle) {
+  while (!pending.empty()) {
+    if (disconnect.exchange(false)) {
+      return false;
+    }
+    handle(std::move(pending.front()));
+    pending.pop();
+  }
+  return true;
+}
 
 inline size_t fragmentSizeForMtu(uint16_t mtu) {
   const size_t payload =
@@ -71,6 +97,10 @@ class FidoBle {
 
   FidoBle(const FidoBle&) = delete;
   FidoBle& operator=(const FidoBle&) = delete;
+
+  // Starts the BLE controller without creating GATT services or advertising.
+  // Call before reseeding crypto; begin() starts GATT after storage is ready.
+  void initRadio();
 
   // Creates the GATT service/characteristics, configures pairing and MTU and
   // starts advertising. Call once from setup() after Serial.begin().

@@ -94,17 +94,6 @@ ctap::Status Authenticator::makeCredential(
     return ctap::Status::INVALID_PARAMETER;
   }
 
-  // Exclusion uses the RP-scoped credential-ID format: an ID issued to a
-  // different RP does not exclude a credential here, and malformed IDs are
-  // simply ignored.
-  for (size_t i = 0; i < request.excludeList.size(); ++i) {
-    util::Bytes excludedKey;
-    if (store_.unwrapCredentialId(spanOf(request.excludeList[i]),
-                                  spanOf(rpIdHash), excludedKey)) {
-      return ctap::Status::CREDENTIAL_EXCLUDED;
-    }
-  }
-
   const ui::UiResult confirmation =
       ui_.confirmRegistration(request.rpId, request.userName);
   if (confirmation == ui::UiResult::Timeout) {
@@ -115,6 +104,16 @@ ctap::Status Authenticator::makeCredential(
   }
   if (confirmation != ui::UiResult::Approved) {
     return ctap::Status::OPERATION_DENIED;
+  }
+
+  // Exclusion is disclosed only after user presence. RP-scoped IDs from another
+  // RP do not exclude a credential here, and malformed IDs are ignored.
+  for (size_t i = 0; i < request.excludeList.size(); ++i) {
+    util::Bytes excludedKey;
+    if (store_.unwrapCredentialId(spanOf(request.excludeList[i]),
+                                  spanOf(rpIdHash), excludedKey)) {
+      return ctap::Status::CREDENTIAL_EXCLUDED;
+    }
   }
 
   const ctap::Status tokenStatus = ensureFreshPinUvToken(uvVerified);

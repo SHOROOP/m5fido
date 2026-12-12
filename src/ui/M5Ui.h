@@ -12,6 +12,17 @@
 
 namespace ui {
 
+inline const char* registrationBadge(const std::string& rpId) {
+  if (rpId == "factory reset") {
+    return "Factory reset";
+  }
+  if (rpId == "Set PIN" || rpId == "Change PIN" ||
+      rpId == "Get PIN token" || rpId == "Select device") {
+    return rpId.c_str();
+  }
+  return "Register";
+}
+
 // M5Unified-backed UI. Arduino/M5Unified types are confined to M5Ui.cpp, so
 // this header can also be included by the native contract tests.
 //

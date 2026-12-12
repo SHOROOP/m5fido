@@ -161,15 +161,15 @@ class FallbackUi final : public ui::Ui {
   bool usePrimary_;
 };
 
-crypto::MbedTlsCrypto crypto;
+crypto::MbedTlsCrypto cryptoEngine;
 storage::NvsStorageBackend storageBackend;
-storage::CredentialStore credentialStore(crypto, storageBackend);
+storage::CredentialStore credentialStore(cryptoEngine, storageBackend);
 settings::SettingsStore settingsStore(storageBackend);
 settings::CredentialAccountManager accountManager(credentialStore);
 ui::M5Ui m5Ui;
 RejectingUi rejectingUi;
 FallbackUi fallbackUi(m5Ui, rejectingUi);
-fido2::Authenticator authenticator(crypto, credentialStore, fallbackUi);
+fido2::Authenticator authenticator(cryptoEngine, credentialStore, fallbackUi);
 fido_ble::FidoBle ble(authenticator);
 
 // BLE must never be started unless persistent storage is usable: falling back
@@ -231,6 +231,11 @@ void setup() {
 
   if (!storageReady) {
     Serial.println("FIDO: NVS backend begin failed; BLE disabled");
+    return;
+  }
+  ble.initRadio();
+  if (!cryptoEngine.reseed()) {
+    Serial.println("FIDO: DRBG reseed failed; BLE disabled");
     return;
   }
   if (!credentialStore.init()) {

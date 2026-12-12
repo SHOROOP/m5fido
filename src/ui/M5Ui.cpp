@@ -653,7 +653,7 @@ ui::UiResult M5Ui::confirm(const char* title, const std::string& rpId,
 
 UiResult M5Ui::confirmRegistration(const std::string& rpId,
                                    const std::string& user) {
-  return confirm("Register", rpId, user);
+  return confirm(registrationBadge(rpId), rpId, user);
 }
 
 UiResult M5Ui::confirmAuthentication(const std::string& rpId,

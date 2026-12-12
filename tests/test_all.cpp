@@ -1,10 +1,12 @@
 #include <unity.h>
 
 #include <cctype>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <new>
+#include <queue>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -37,8 +39,11 @@
 #include "../src/ui/BootLogo.h"
 #include "../src/util/CancelFlag.h"
 
+size_t g_espRandomCalls = 0;
+
 // Stand-in for the ESP32 hardware RNG used by MbedTlsCrypto in native tests.
 extern "C" void esp_fill_random(void* buf, size_t len) {
+  ++g_espRandomCalls;
   auto* out = static_cast<unsigned char*>(buf);
   for (size_t i = 0; i < len; ++i) {
     out[i] = static_cast<unsigned char>((i * 37 + 11) & 0xFF);
@@ -65,6 +70,13 @@ struct HasConsumeCancelRequest : std::false_type {};
 template <typename T>
 struct HasConsumeCancelRequest<T, decltype(void(std::declval<T&>().consumeCancelRequest()))>
     : std::is_same<decltype(std::declval<T&>().consumeCancelRequest()), bool> {};
+
+template <typename T, typename = void>
+struct HasInitRadio : std::false_type {};
+
+template <typename T>
+struct HasInitRadio<T, decltype(void(std::declval<T&>().initRadio()))>
+    : std::true_type {};
 
 util::ByteSpan spanOf(const util::Bytes& bytes) {
   return util::ByteSpan{bytes.data(), bytes.size()};
@@ -222,6 +234,20 @@ void test_secure_clear_zeroizes_bytes(void) {
   for (size_t i = 0; i < 32; ++i) {
     TEST_ASSERT_EQUAL_HEX8(0, raw[i]);
   }
+}
+
+void test_constant_time_equal_compares_content_and_size(void) {
+  const uint8_t left[] = {1, 2, 3};
+  const uint8_t same[] = {1, 2, 3};
+  const uint8_t different[] = {1, 2, 4};
+  TEST_ASSERT_TRUE(util::constantTimeEqual(
+      util::ByteSpan(left, 3), util::ByteSpan(same, 3)));
+  TEST_ASSERT_FALSE(util::constantTimeEqual(
+      util::ByteSpan(left, 3), util::ByteSpan(different, 3)));
+  TEST_ASSERT_FALSE(util::constantTimeEqual(
+      util::ByteSpan(left, 3), util::ByteSpan(same, 2)));
+  TEST_ASSERT_FALSE(util::constantTimeEqual(
+      util::ByteSpan(), util::ByteSpan(same, 3)));
 }
 
 void test_cbor_unsigned_boundaries(void) {
@@ -2915,7 +2941,17 @@ void test_makecredential_exclude_list(void) {
       static_cast<int>(ctap::Status::CREDENTIAL_EXCLUDED),
       static_cast<int>(authenticator.makeCredential(request, response)));
   TEST_ASSERT_EQUAL_size_t(0, response.size());
-  TEST_ASSERT_EQUAL_INT(0, ui.calls);  // Exclusion is checked before the prompt.
+  TEST_ASSERT_EQUAL_INT(1, ui.calls);
+  TEST_ASSERT_TRUE(ui.lastPrompt == ui::FakeUi::Prompt::Registration);
+  assertNoCredentials(store);
+
+  ui::FakeUi rejectedUi;
+  rejectedUi.pushResult(ui::UiResult::Rejected);
+  fido2::Authenticator rejectedAuthenticator(crypto, store, rejectedUi);
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OPERATION_DENIED),
+      static_cast<int>(rejectedAuthenticator.makeCredential(request, response)));
+  TEST_ASSERT_EQUAL_INT(1, rejectedUi.calls);
   assertNoCredentials(store);
 
   // A valid ID minted for a different RP must not trigger exclusion.
@@ -3262,6 +3298,9 @@ void test_getassertion_up_false_is_silent_probe(void) {
       parseAssertionAuthData(probeParsed.authData);
   TEST_ASSERT_EQUAL_UINT8(0, probeData.flags & 0x01);  // UP stays clear.
   TEST_ASSERT_EQUAL_UINT32(1, probeData.signCount);
+  uint32_t storedCount = 0;
+  TEST_ASSERT_TRUE(store.loadLegacySignCount(spanOf(id), storedCount));
+  TEST_ASSERT_EQUAL_UINT32(0, storedCount);
 
   // The real request repeats the same challenge with up=true; exactly one
   // prompt is shown and the response carries user presence.
@@ -3277,8 +3316,50 @@ void test_getassertion_up_false_is_silent_probe(void) {
   const ParsedAssertionAuthData data =
       parseAssertionAuthData(assertion.authData);
   TEST_ASSERT_TRUE((data.flags & 0x01) != 0);
-  TEST_ASSERT_EQUAL_UINT32(2, data.signCount);
+  TEST_ASSERT_EQUAL_UINT32(1, data.signCount);
+  TEST_ASSERT_TRUE(store.loadLegacySignCount(spanOf(id), storedCount));
+  TEST_ASSERT_EQUAL_UINT32(1, storedCount);
   assertAssertionSignature(crypto, key, request, assertion);
+}
+
+void test_getassertion_up_false_preserves_stored_sign_count(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes key = patternedBytes(32, 5, 2);
+  const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(key, id, "example.com", "alice")));
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(id);
+  request.up = false;
+
+  util::Bytes probe;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, probe)));
+  const ParsedAssertion probeAssertion = parseAssertion(probe);
+  TEST_ASSERT_TRUE(probeAssertion.userName.empty());
+  TEST_ASSERT_TRUE(probeAssertion.userDisplayName.empty());
+  TEST_ASSERT_EQUAL_UINT32(
+      8, parseAssertionAuthData(probeAssertion.authData).signCount);
+  storage::CredentialRecord stored;
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(id), stored));
+  TEST_ASSERT_EQUAL_UINT32(7, stored.signCount);
+
+  request.up = true;
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_EQUAL_UINT32(
+      8, parseAssertionAuthData(parseAssertion(response).authData).signCount);
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(id), stored));
+  TEST_ASSERT_EQUAL_UINT32(8, stored.signCount);
 }
 
 void test_getassertion_up_false_skips_account_picker(void) {
@@ -3396,8 +3477,8 @@ void test_getassertion_resident_by_rp(void) {
   const ParsedAssertion assertion = parseAssertion(response);
   TEST_ASSERT_FALSE(assertion.hasNumberOfCredentials);
   TEST_ASSERT_TRUE(assertion.hasUser);
-  TEST_ASSERT_EQUAL_STRING("alice", assertion.userName.c_str());
-  TEST_ASSERT_EQUAL_STRING("alice Display", assertion.userDisplayName.c_str());
+  TEST_ASSERT_TRUE(assertion.userName.empty());
+  TEST_ASSERT_TRUE(assertion.userDisplayName.empty());
   assertSameBytes(util::Bytes{0x10, 0x20, 0x30}, assertion.userId);
 
   const ParsedAssertionAuthData data =
@@ -3448,7 +3529,8 @@ void test_getassertion_multiple_accounts(void) {
   TEST_ASSERT_FALSE(parsedFirst.hasNumberOfCredentials);
   TEST_ASSERT_TRUE(parsedFirst.hasUserSelected);
   assertSameBytes(idA, parsedFirst.credentialId);
-  TEST_ASSERT_EQUAL_STRING("alice", parsedFirst.userName.c_str());
+  TEST_ASSERT_TRUE(parsedFirst.userName.empty());
+  TEST_ASSERT_TRUE(parsedFirst.userDisplayName.empty());
   TEST_ASSERT_EQUAL_UINT32(
       8, parseAssertionAuthData(parsedFirst.authData).signCount);
   assertAssertionSignature(crypto, keyA, request, parsedFirst);
@@ -4626,6 +4708,14 @@ void test_mbedtls_random_fails_closed_without_drbg_seed(void) {
   TEST_ASSERT_TRUE(crypto.random(16).empty());
 }
 
+void test_mbedtls_reseed_refreshes_hardware_entropy(void) {
+  crypto::MbedTlsCrypto crypto;
+  const size_t callsBefore = g_espRandomCalls;
+  TEST_ASSERT_TRUE(crypto.reseed());
+  TEST_ASSERT_TRUE(g_espRandomCalls > callsBefore);
+  TEST_ASSERT_EQUAL_size_t(16, crypto.random(16).size());
+}
+
 void test_mbedtls_sha256_hmac_known_answers(void) {
   crypto::MbedTlsCrypto crypto;
   const util::Bytes abc = {'a', 'b', 'c'};
@@ -4971,6 +5061,8 @@ void test_getassertion_uv_with_verified_token(void) {
   const ParsedAssertionAuthData data =
       parseAssertionAuthData(assertion.authData);
   TEST_ASSERT_TRUE((data.flags & 0x04) != 0);
+  TEST_ASSERT_EQUAL_STRING("alice", assertion.userName.c_str());
+  TEST_ASSERT_EQUAL_STRING("Alice", assertion.userDisplayName.c_str());
 
   request.pinUvAuthParam[0] ^= 0x01;
   response.clear();
@@ -5381,6 +5473,18 @@ void test_account_button_map(void) {
   TEST_ASSERT_TRUE(ui::accountButton(3) == ui::AccountButton::None);
 }
 
+void test_m5ui_registration_badge_matches_action(void) {
+  TEST_ASSERT_EQUAL_STRING("Register", ui::registrationBadge("example.com"));
+  TEST_ASSERT_EQUAL_STRING("Set PIN", ui::registrationBadge("Set PIN"));
+  TEST_ASSERT_EQUAL_STRING("Change PIN", ui::registrationBadge("Change PIN"));
+  TEST_ASSERT_EQUAL_STRING("Get PIN token",
+                           ui::registrationBadge("Get PIN token"));
+  TEST_ASSERT_EQUAL_STRING("Select device",
+                           ui::registrationBadge("Select device"));
+  TEST_ASSERT_EQUAL_STRING("Factory reset",
+                           ui::registrationBadge("factory reset"));
+}
+
 void test_ui_select_account_index_convention(void) {
   // Named negative codes let the UI report cancel/timeout without returning a
   // plausible-looking account index. Callers only accept >= 0.
@@ -5603,6 +5707,10 @@ void test_fidoble_connected_is_const_bool_query(void) {
   TEST_ASSERT_TRUE(HasConstBoolConnected<fido_ble::FidoBle>::value);
 }
 
+void test_fidoble_radio_init_is_separate_from_gatt_start(void) {
+  TEST_ASSERT_TRUE(HasInitRadio<fido_ble::FidoBle>::value);
+}
+
 void test_statusformat_wrap_text_by_width(void) {
   const auto measure = [](const std::string& part) {
     return static_cast<int>(part.size()) * 6;
@@ -5644,6 +5752,27 @@ void test_fidoble_pairing_requires_mitm(void) {
   TEST_ASSERT_FALSE(fido_ble::pairingBondUsable(false, 0x0D));
 }
 
+void test_fidoble_bond_cache_rechecks_until_bonded(void) {
+  bool cached = false;
+  bool found = false;
+  int lookups = 0;
+  const auto lookup = [&]() {
+    ++lookups;
+    return found;
+  };
+  TEST_ASSERT_FALSE(fido_ble::cachedBond(cached, lookup));
+  TEST_ASSERT_EQUAL_INT(1, lookups);
+  found = true;
+  TEST_ASSERT_TRUE(fido_ble::cachedBond(cached, lookup));
+  TEST_ASSERT_EQUAL_INT(2, lookups);
+  found = false;
+  TEST_ASSERT_TRUE(fido_ble::cachedBond(cached, lookup));
+  TEST_ASSERT_EQUAL_INT(2, lookups);
+  cached = false;
+  TEST_ASSERT_FALSE(fido_ble::cachedBond(cached, lookup));
+  TEST_ASSERT_EQUAL_INT(3, lookups);
+}
+
 void test_fidoble_fragment_size_from_mtu(void) {
   TEST_ASSERT_EQUAL_size_t(20, fido_ble::fragmentSizeForMtu(3));
   TEST_ASSERT_EQUAL_size_t(20, fido_ble::fragmentSizeForMtu(23));
@@ -5656,6 +5785,22 @@ void test_fidoble_queue_full_boundary(void) {
   TEST_ASSERT_FALSE(fido_ble::queueIsFull(3));
   TEST_ASSERT_TRUE(fido_ble::queueIsFull(4));
   TEST_ASSERT_TRUE(fido_ble::queueIsFull(5));
+}
+
+void test_fidoble_queue_stops_on_disconnect(void) {
+  std::queue<int> pending;
+  pending.push(1);
+  pending.push(2);
+  std::atomic<bool> disconnect{false};
+  int handled = 0;
+  const bool completed = fido_ble::drainRequests(
+      pending, disconnect, [&](int) {
+        ++handled;
+        disconnect.store(true);
+      });
+  TEST_ASSERT_FALSE(completed);
+  TEST_ASSERT_EQUAL_INT(1, handled);
+  TEST_ASSERT_EQUAL_size_t(1, pending.size());
 }
 
 void test_ctap_is_cancel_request_both_encodings(void) {
@@ -6066,6 +6211,25 @@ void test_settings_menu_accounts_window_and_delete_one(void) {
   TEST_ASSERT_EQUAL_STRING("", menu.view().notice.c_str());
 }
 
+void test_settings_menu_notice_survives_millis_wrap(void) {
+  storage::MemoryStorageBackend backend;
+  settings::SettingsStore settings(backend);
+  settings.enable(true);
+  RecordingAccountManager accounts;
+  settings::SettingsMenu menu;
+  menu.attach(settings, accounts);
+  menu.tick(0xFFFFFF00);
+  menu.open();
+  menu.next();
+  menu.activate();
+  menu.activate();
+  TEST_ASSERT_EQUAL_STRING("Saved", menu.view().notice.c_str());
+  menu.tick(0xFFFFFF80);
+  TEST_ASSERT_EQUAL_STRING("Saved", menu.view().notice.c_str());
+  menu.tick(0x000004DD);
+  TEST_ASSERT_EQUAL_STRING("", menu.view().notice.c_str());
+}
+
 void test_settings_menu_accounts_25_window_boundaries(void) {
   storage::MemoryStorageBackend backend;
   settings::SettingsStore settings(backend);
@@ -6365,6 +6529,7 @@ int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
   RUN_TEST(test_secure_clear_zeroizes_bytes);
+  RUN_TEST(test_constant_time_equal_compares_content_and_size);
   RUN_TEST(test_cbor_unsigned_boundaries);
   RUN_TEST(test_cbor_negative_boundaries);
   RUN_TEST(test_cbor_bytes_and_text);
@@ -6439,6 +6604,7 @@ int main(int, char **) {
   RUN_TEST(test_makecredential_store_full);
   RUN_TEST(test_getassertion_by_allow_list);
   RUN_TEST(test_getassertion_up_false_is_silent_probe);
+  RUN_TEST(test_getassertion_up_false_preserves_stored_sign_count);
   RUN_TEST(test_getassertion_up_false_skips_account_picker);
   RUN_TEST(test_getassertion_rp_id_mismatch);
   RUN_TEST(test_getassertion_resident_by_rp);
@@ -6469,6 +6635,7 @@ int main(int, char **) {
   RUN_TEST(test_reset_clears_keys_and_pin);
   RUN_TEST(test_crypto_fake_aes_cbc_hmac);
   RUN_TEST(test_mbedtls_random_fails_closed_without_drbg_seed);
+  RUN_TEST(test_mbedtls_reseed_refreshes_hardware_entropy);
   RUN_TEST(test_mbedtls_sha256_hmac_known_answers);
   RUN_TEST(test_mbedtls_aes_cbc_gcm_known_answers);
   RUN_TEST(test_mbedtls_ecdsa_ecdh_known_answers);
@@ -6485,6 +6652,7 @@ int main(int, char **) {
   RUN_TEST(test_getassertion_failed_reauth_clears_pending);
   RUN_TEST(test_ui_timeout_and_cancel);
   RUN_TEST(test_account_button_map);
+  RUN_TEST(test_m5ui_registration_badge_matches_action);
   RUN_TEST(test_ui_select_account_index_convention);
   RUN_TEST(test_pairing_passkey_format);
   RUN_TEST(test_fakeui_pairing_passkey_show_and_clear);
@@ -6504,6 +6672,7 @@ int main(int, char **) {
   RUN_TEST(test_battery_filter_stays_unknown_on_repeated_errors);
   RUN_TEST(test_idle_footer_has_settings_hint);
   RUN_TEST(test_fidoble_connected_is_const_bool_query);
+  RUN_TEST(test_fidoble_radio_init_is_separate_from_gatt_start);
   RUN_TEST(test_statusformat_card_rect_both_orientations);
   RUN_TEST(test_idle_body_has_no_ble_status_duplicate);
   RUN_TEST(test_settings_orientation_rotation_mapping);
@@ -6514,6 +6683,7 @@ int main(int, char **) {
   RUN_TEST(test_settings_menu_sound_toggle);
   RUN_TEST(test_settings_menu_orientation_saves_and_applies);
   RUN_TEST(test_settings_menu_accounts_window_and_delete_one);
+  RUN_TEST(test_settings_menu_notice_survives_millis_wrap);
   RUN_TEST(test_settings_menu_accounts_25_window_boundaries);
   RUN_TEST(test_settings_menu_delete_all_requires_confirmation);
   RUN_TEST(test_credential_account_manager_maps_store_records);
@@ -6544,7 +6714,9 @@ int main(int, char **) {
   RUN_TEST(test_fidoble_fido_characteristics_require_mitm);
   RUN_TEST(test_fidoble_pairing_requests_mitm_with_display);
   RUN_TEST(test_fidoble_pairing_requires_mitm);
+  RUN_TEST(test_fidoble_bond_cache_rechecks_until_bonded);
   RUN_TEST(test_fidoble_fragment_size_from_mtu);
   RUN_TEST(test_fidoble_queue_full_boundary);
+  RUN_TEST(test_fidoble_queue_stops_on_disconnect);
   return UNITY_END();
 }

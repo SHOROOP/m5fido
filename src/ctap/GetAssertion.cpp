@@ -369,14 +369,14 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
       break;
     }
 
-    // CTAP 2.0 key 0x04: the user entity is only available for discoverable
-    // credentials (or when a stored record supplied the user information).
+    // CTAP 2.0 key 0x04: user id is available for discoverable credentials;
+    // identifiable name fields require actual user verification.
     if (candidate.discoverable) {
       size_t userFields = 1;  // "id" is mandatory.
-      if (!candidate.userName.empty()) {
+      if (pinUvVerified_ && !candidate.userName.empty()) {
         ++userFields;
       }
-      if (!candidate.userDisplayName.empty()) {
+      if (pinUvVerified_ && !candidate.userDisplayName.empty()) {
         ++userFields;
       }
       if (!writer.writeUint(0x04) || !writer.beginMap(userFields) ||
@@ -384,12 +384,12 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
           !writer.writeBytes(assertionSpanOf(candidate.userId))) {
         break;
       }
-      if (!candidate.userName.empty() &&
+      if (pinUvVerified_ && !candidate.userName.empty() &&
           (!writer.writeText(assertionAscii("name")) ||
            !writer.writeText(assertionSpanOf(candidate.userName)))) {
         break;
       }
-      if (!candidate.userDisplayName.empty() &&
+      if (pinUvVerified_ && !candidate.userDisplayName.empty() &&
           (!writer.writeText(assertionAscii("displayName")) ||
            !writer.writeText(assertionSpanOf(candidate.userDisplayName)))) {
         break;
@@ -411,17 +411,19 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
     const util::ByteSpan encoded = writer.result();
     encodedResponse.assign(encoded.data, encoded.data + encoded.size);
 
-    // Commit the counter last: a late failure must not consume a counter or
-    // write an incremented value to NVS.
-    if (candidate.persisted) {
-      if (!store_.updateSignCount(assertionSpanOf(candidate.credentialId),
-                                  nextCount)) {
+    // Commit the counter last for a real assertion: a late failure must not
+    // consume a counter, and discarded silent probes must not write to NVS.
+    if (pendingRequirePresence_) {
+      if (candidate.persisted) {
+        if (!store_.updateSignCount(assertionSpanOf(candidate.credentialId),
+                                    nextCount)) {
+          break;
+        }
+      } else if (!store_.updateLegacySignCount(
+                     assertionSpanOf(candidate.credentialId), nextCount)) {
+        status = ctap::Status::NOT_ALLOWED;
         break;
       }
-    } else if (!store_.updateLegacySignCount(
-                   assertionSpanOf(candidate.credentialId), nextCount)) {
-      status = ctap::Status::NOT_ALLOWED;
-      break;
     }
     status = ctap::Status::OK;
   } while (false);

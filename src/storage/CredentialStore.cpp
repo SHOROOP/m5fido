@@ -103,19 +103,6 @@ bool readField(const util::Bytes& in, size_t& offset, util::Bytes* bytes,
   return true;
 }
 
-// Avoid early-exit timing leaks when comparing hashes and binding bytes.
-bool constantTimeEqual(util::ByteSpan left, util::ByteSpan right) {
-  if (left.size != right.size || left.data == nullptr ||
-      right.data == nullptr) {
-    return false;
-  }
-  uint8_t difference = 0;
-  for (size_t i = 0; i < left.size; ++i) {
-    difference |= left.data[i] ^ right.data[i];
-  }
-  return difference == 0;
-}
-
 util::Bytes serializeRecord(const CredentialRecord& record, util::ByteSpan iv,
                             util::ByteSpan encryptedKey) {
   util::Bytes out;
@@ -302,8 +289,8 @@ bool CredentialStore::unwrapCredentialId(util::ByteSpan id,
     return false;
   }
   const util::ByteSpan actualBinding(plaintext.data() + keySize, kBindingSize);
-  if (!constantTimeEqual(actualBinding,
-                         util::ByteSpan(rpIdHash.data, kBindingSize))) {
+  if (!util::constantTimeEqual(actualBinding,
+                               util::ByteSpan(rpIdHash.data, kBindingSize))) {
     return false;
   }
   privateKey.assign(plaintext.begin(), plaintext.begin() + keySize);
@@ -680,7 +667,7 @@ bool CredentialStore::verifyPinHash(util::ByteSpan suppliedHash, bool prefix) {
   }
   const util::ByteSpan expected =
       prefix ? util::ByteSpan(storedHash.data(), 16) : spanOf(storedHash);
-  if (!constantTimeEqual(expected, suppliedHash)) {
+  if (!util::constantTimeEqual(expected, suppliedHash)) {
     registerPinFailure();
     return false;
   }
@@ -695,11 +682,7 @@ bool CredentialStore::verifyPinHash(util::ByteSpan suppliedHash, bool prefix) {
 bool CredentialStore::pinSet() const {
   // Existence is authoritative: a present but unreadable hash means PIN is
   // set, so UV stays enforced instead of silently falling back to button-only.
-  if (backend_.exists(kPinKey)) {
-    return true;
-  }
-  util::Bytes blob;
-  return backend_.read(kPinKey, blob) && !blob.empty();
+  return backend_.exists(kPinKey);
 }
 
 uint8_t CredentialStore::pinRetries() const { return pinRetries_; }

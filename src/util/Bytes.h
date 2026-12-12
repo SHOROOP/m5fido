@@ -27,6 +27,19 @@ inline Bytes toBytes(ByteSpan span) {
   return Bytes(span.data, span.data + span.size);
 }
 
+// Compare fixed-size secrets without an early exit on mismatch.
+inline bool constantTimeEqual(ByteSpan left, ByteSpan right) {
+  if (left.size != right.size || left.data == nullptr ||
+      right.data == nullptr) {
+    return false;
+  }
+  uint8_t difference = 0;
+  for (size_t i = 0; i < left.size; ++i) {
+    difference |= left.data[i] ^ right.data[i];
+  }
+  return difference == 0;
+}
+
 // Wipe secret bytes before releasing the backing allocation.
 inline void secureClear(Bytes& bytes) noexcept {
   volatile uint8_t* raw = bytes.data();

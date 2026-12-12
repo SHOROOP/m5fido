@@ -340,7 +340,8 @@ void SettingsMenu::activate() {
 
 void SettingsMenu::tick(uint32_t nowMs) {
   lastTick_ = nowMs;
-  if (!notice_.empty() && nowMs >= noticeUntil_) {
+  if (!notice_.empty() &&
+      static_cast<uint32_t>(nowMs - noticeUntil_) < 0x80000000u) {
     notice_.clear();
   }
 }
