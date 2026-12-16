@@ -3148,6 +3148,40 @@ void test_makecredential_exclude_list(void) {
   TEST_ASSERT_EQUAL_size_t(2, records.size());
 }
 
+void test_makecredential_key_copies_are_wiped(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  const util::Bytes excludedKey = wipeTestKey(41);
+  const util::Bytes excludedId =
+      store.makeCredentialId(spanOf(excludedKey), spanOf(rpHash));
+  TEST_ASSERT_TRUE(excludedId.size() > 0);
+
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::MakeCredentialRequest excludeRequest = baseMakeCredentialRequest();
+  excludeRequest.excludeList.push_back(excludedId);
+  util::Bytes response;
+  beginWipeProbe(spanOf(excludedKey));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::CREDENTIAL_EXCLUDED),
+      static_cast<int>(
+          authenticator.makeCredential(excludeRequest, response)));
+  TEST_ASSERT_EQUAL_size_t(0, endWipeProbe());
+
+  // FakeCrypto always generates the same deterministic private scalar.
+  const util::Bytes generatedKey(32, 0x7B);
+  response.clear();
+  beginWipeProbe(spanOf(generatedKey));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(
+          authenticator.makeCredential(baseMakeCredentialRequest(), response)));
+  TEST_ASSERT_EQUAL_size_t(0, endWipeProbe());
+}
+
 void test_makecredential_unsupported_alg(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -6852,6 +6886,7 @@ int main(int, char **) {
   RUN_TEST(test_makecredential_uv_without_pin_is_rejected);
   RUN_TEST(test_makecredential_always_resident);
   RUN_TEST(test_makecredential_exclude_list);
+  RUN_TEST(test_makecredential_key_copies_are_wiped);
   RUN_TEST(test_makecredential_unsupported_alg);
   RUN_TEST(test_makecredential_rejected_by_user);
   RUN_TEST(test_makecredential_restores_idle_screen_after_approval);

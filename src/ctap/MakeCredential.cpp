@@ -110,6 +110,7 @@ ctap::Status Authenticator::makeCredential(
   // RP do not exclude a credential here, and malformed IDs are ignored.
   for (size_t i = 0; i < request.excludeList.size(); ++i) {
     util::Bytes excludedKey;
+    util::SecureClearGuard clearExcludedKey(excludedKey);
     if (store_.unwrapCredentialId(spanOf(request.excludeList[i]),
                                   spanOf(rpIdHash), excludedKey)) {
       return ctap::Status::CREDENTIAL_EXCLUDED;
@@ -199,6 +200,7 @@ ctap::Status Authenticator::makeCredential(
     return ctap::Status::KEY_STORE_FULL;
   }
   storage::CredentialRecord record;
+  util::SecureClearGuard clearRecordKey(record.privateKey);
   record.credentialId = credentialId;
   record.privateKey = privateKey;
   record.rpId = request.rpId;
