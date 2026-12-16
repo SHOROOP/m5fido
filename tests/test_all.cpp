@@ -3203,6 +3203,46 @@ void test_makecredential_store_full(void) {
                            records.size());
 }
 
+void test_makecredential_store_write_failure_is_not_full(void) {
+  class RejectWritesBackend : public storage::MemoryStorageBackend {
+   public:
+    bool reject = false;
+    bool write(const char* key, util::ByteSpan value) override {
+      if (reject && key != nullptr && std::string(key).find("cred_") == 0) {
+        return false;
+      }
+      return storage::MemoryStorageBackend::write(key, value);
+    }
+  };
+  RejectWritesBackend backend;
+  crypto::FakeCrypto crypto;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+  for (uint32_t i = 0; i < storage::CredentialStore::kMaxCredentials - 1; ++i) {
+    const util::Bytes key = patternedBytes(32, i + 100, 1);
+    const util::Bytes id = store.makeCredentialId(spanOf(key), spanOf(rpHash));
+    storage::CredentialRecord record;
+    record.credentialId = id;
+    record.privateKey = key;
+    record.rpId = "example.com";
+    record.userName = "user" + std::to_string(i);
+    record.userDisplayName = "User";
+    record.userId = util::Bytes{0x10};
+    record.discoverable = true;
+    TEST_ASSERT_TRUE(store.save(record));
+  }
+  backend.reject = true;
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::MakeCredentialRequest request = baseMakeCredentialRequest();
+  request.rk = true;
+  util::Bytes response;
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::NOT_ALLOWED),
+      static_cast<int>(authenticator.makeCredential(request, response)));
+}
+
 void test_getassertion_by_allow_list(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -5624,13 +5664,6 @@ void test_status_refresh_due_survives_millis_wrap(void) {
   TEST_ASSERT_TRUE(ui::statusRefreshDue(20u, last, 100));  // 100 ms elapsed
 }
 
-void test_status_screen_expires_after_five_seconds(void) {
-  TEST_ASSERT_TRUE(ui::statusScreenExpired(5000, 0));
-  TEST_ASSERT_FALSE(ui::statusScreenExpired(4999, 0));
-  TEST_ASSERT_TRUE(ui::statusScreenExpired(0, 0xFFFFEC78u));  // wrap-safe 5000 ms
-  TEST_ASSERT_FALSE(ui::statusScreenExpired(0, 0xFFFFEC79u));
-}
-
 void test_battery_filter_adopts_first_valid_reading(void) {
   ui::BatteryLevelFilter f;
   TEST_ASSERT_TRUE(ui::batteryFilterUpdate(f, 87));
@@ -6602,6 +6635,7 @@ int main(int, char **) {
   RUN_TEST(test_dropped_account_keys_are_zeroized);
   RUN_TEST(test_makecredential_sign_failure_does_not_save);
   RUN_TEST(test_makecredential_store_full);
+  RUN_TEST(test_makecredential_store_write_failure_is_not_full);
   RUN_TEST(test_getassertion_by_allow_list);
   RUN_TEST(test_getassertion_up_false_is_silent_probe);
   RUN_TEST(test_getassertion_up_false_preserves_stored_sign_count);
@@ -6661,7 +6695,6 @@ int main(int, char **) {
   RUN_TEST(test_statusformat_ble_state_labels);
   RUN_TEST(test_status_refresh_due_uses_its_own_interval);
   RUN_TEST(test_status_refresh_due_survives_millis_wrap);
-  RUN_TEST(test_status_screen_expires_after_five_seconds);
   RUN_TEST(test_battery_filter_adopts_first_valid_reading);
   RUN_TEST(test_battery_filter_ignores_single_percent_jitter);
   RUN_TEST(test_battery_filter_adopts_stable_value_after_interval);

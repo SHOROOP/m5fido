@@ -112,28 +112,37 @@ ctap::Status Authenticator::reset() {
   if (static_cast<uint32_t>(nowMs() - bootMs_) > kResetWindowMs) {
     return ctap::Status::NOT_ALLOWED;
   }
-  ui::IdleGuard restoreIdle(ui_);
-  const ui::UiResult confirmation = ui_.confirmRegistration(
-      "factory reset", "erase all credentials and PIN");
-  if (confirmation == ui::UiResult::Timeout) {
-    return ctap::Status::USER_ACTION_TIMEOUT;
-  }
-  if (confirmation != ui::UiResult::Approved) {
-    return ctap::Status::OPERATION_DENIED;
-  }
+  bool resetOk = false;
+  bool resetFailed = false;
+  {
+    ui::IdleGuard restoreIdle(ui_);
+    const ui::UiResult confirmation = ui_.confirmRegistration(
+        "factory reset", "erase all credentials and PIN");
+    if (confirmation == ui::UiResult::Timeout) {
+      return ctap::Status::USER_ACTION_TIMEOUT;
+    }
+    if (confirmation != ui::UiResult::Approved) {
+      return ctap::Status::OPERATION_DENIED;
+    }
 
-  // init() generates a fresh device secret so old self-contained credential
-  // IDs cannot be unwrapped after the reset.
-  if (!store_.factoryReset() || !store_.init()) {
+    const bool resetDone = store_.factoryReset() && store_.init();
+
+    util::secureClear(pinUvAuthToken_);
+    pinUvVerified_ = false;
+    util::secureClear(keyAgreementPriv_);
+    keyAgreementPub_.clear();
+    clearPendingAssertions();
+    canceled_ = false;
+    if (!resetDone) {
+      resetFailed = true;
+    } else {
+      resetOk = true;
+    }
+  }
+  if (resetFailed) {
+    ui_.showStatus("Factory reset failed - reboot");
     return ctap::Status::NOT_ALLOWED;
   }
-
-  util::secureClear(pinUvAuthToken_);
-  pinUvVerified_ = false;
-  util::secureClear(keyAgreementPriv_);
-  keyAgreementPub_.clear();
-  clearPendingAssertions();
-  canceled_ = false;
   return ctap::Status::OK;
 }
 

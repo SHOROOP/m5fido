@@ -191,6 +191,13 @@ ctap::Status Authenticator::makeCredential(
   // request rk. Windows issues getAssertion without allowList on some sites;
   // without a resident record such a request cannot be satisfied. Save only
   // after the whole response is built so a late failure leaves no ghost record.
+  uint32_t existing = 0;
+  if (!store_.count(existing)) {
+    return ctap::Status::NOT_ALLOWED;
+  }
+  if (existing >= storage::CredentialStore::kMaxCredentials) {
+    return ctap::Status::KEY_STORE_FULL;
+  }
   storage::CredentialRecord record;
   record.credentialId = credentialId;
   record.privateKey = privateKey;
@@ -201,7 +208,7 @@ ctap::Status Authenticator::makeCredential(
   record.signCount = 0;
   record.discoverable = true;
   if (!store_.save(record)) {
-    return ctap::Status::KEY_STORE_FULL;
+    return ctap::Status::NOT_ALLOWED;
   }
 
   response.assign(encoded.data, encoded.data + encoded.size);

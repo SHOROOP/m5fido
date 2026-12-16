@@ -364,6 +364,7 @@ bool CredentialStore::readRecord(uint32_t index, CredentialRecord& record) {
   if (!crypto_.aesGcmDecrypt(spanOf(deviceSecret_), spanOf(iv),
                              spanOf(record.rpId), spanOf(sealed),
                              privateKey)) {
+    util::secureClear(privateKey);
     return false;
   }
   record.privateKey = privateKey;
@@ -434,6 +435,8 @@ bool CredentialStore::findByRpId(const std::string& rpId,
     CredentialRecord candidate;
     if (readRecord(i, candidate) && candidate.rpId == rpId) {
       records.push_back(candidate);
+    } else {
+      util::secureClear(candidate.privateKey);
     }
   }
   return true;
@@ -451,10 +454,12 @@ bool CredentialStore::listCredentials(std::vector<CredentialSummary>& out) {
   for (uint32_t i = 0; i < total; ++i) {
     CredentialRecord candidate;
     if (!readRecord(i, candidate)) {
+      util::secureClear(candidate.privateKey);
       continue;
     }
     out.push_back(CredentialSummary{i, candidate.rpId, candidate.userName,
                                     candidate.userDisplayName});
+    util::secureClear(candidate.privateKey);
   }
   return true;
 }
@@ -474,8 +479,10 @@ bool CredentialStore::eraseCredential(uint32_t slot) {
   if (slot != last) {
     CredentialRecord moved;
     if (!readRecord(last, moved) || !writeRecord(slot, moved)) {
+      util::secureClear(moved.privateKey);
       return false;
     }
+    util::secureClear(moved.privateKey);
   }
   // shortcut: a count-write failure after the move leaves the old slot visible
   // as a duplicate; upgrade with a staging slot only if atomic count+move is required.
@@ -510,11 +517,18 @@ bool CredentialStore::updateSignCount(util::ByteSpan id, uint32_t signCount) {
   }
   for (uint32_t i = 0; i < total; ++i) {
     CredentialRecord candidate;
-    if (!readRecord(i, candidate) || candidate.credentialId != target) {
+    if (!readRecord(i, candidate)) {
+      util::secureClear(candidate.privateKey);
+      continue;
+    }
+    if (candidate.credentialId != target) {
+      util::secureClear(candidate.privateKey);
       continue;
     }
     candidate.signCount = signCount;
-    return writeRecord(i, candidate);
+    const bool written = writeRecord(i, candidate);
+    util::secureClear(candidate.privateKey);
+    return written;
   }
   return false;
 }

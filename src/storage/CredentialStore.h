@@ -96,12 +96,14 @@ class CredentialStore {
 
   bool factoryReset();
 
+  // Stored-record count (fail-closed on read/oversize). Public for CTAP logic.
+  bool count(uint32_t& value) const;
+
   static const uint32_t kMaxCredentials = 25;
 
  private:
   bool ensureSecret();
   bool persistPinState();
-  bool count(uint32_t& value) const;
   bool writeCount(uint32_t value);
   std::string legacyCounterKey(util::ByteSpan id) const;
   bool readRecord(uint32_t index, CredentialRecord& record);

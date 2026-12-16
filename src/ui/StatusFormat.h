@@ -145,11 +145,6 @@ inline bool statusRefreshDue(uint32_t now, uint32_t last, uint32_t interval) {
   return interval > 0 && static_cast<uint32_t>(now - last) >= interval;
 }
 
-constexpr uint32_t kStatusDisplayMs = 5000;
-
-inline bool statusScreenExpired(uint32_t now, uint32_t shownAt) {
-  return statusRefreshDue(now, shownAt, kStatusDisplayMs);
-}
 
 // The battery percent comes from a single unfiltered ADC shot and jitters
 // ±1-2% under BLE load; 1% is only 8.5 mV. Adopt a new value only after it
