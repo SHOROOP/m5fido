@@ -157,12 +157,14 @@ Status parseRp(Reader& reader, std::string& rpId) {
   if (!enterMap(reader, count)) {
     return Status::INVALID_CBOR;
   }
+  bool foundId = false;
   for (size_t i = 0; i < count; ++i) {
     std::string key;
     if (!readTextKey(reader, key)) {
       return Status::INVALID_CBOR;
     }
     if (key == "id") {
+      foundId = true;
       const Status status = readTextValue(reader, rpId);
       if (status != Status::OK) {
         return status;
@@ -170,6 +172,9 @@ Status parseRp(Reader& reader, std::string& rpId) {
     } else if (!skipValue(reader)) {
       return Status::INVALID_CBOR;
     }
+  }
+  if (!foundId) {
+    return Status::MISSING_PARAMETER;
   }
   return Status::OK;
 }
@@ -179,6 +184,7 @@ Status parseUser(Reader& reader, MakeCredentialRequest& request) {
   if (!enterMap(reader, count)) {
     return Status::INVALID_CBOR;
   }
+  bool foundId = false;
   for (size_t i = 0; i < count; ++i) {
     std::string key;
     if (!readTextKey(reader, key)) {
@@ -186,6 +192,7 @@ Status parseUser(Reader& reader, MakeCredentialRequest& request) {
     }
     Status status = Status::OK;
     if (key == "id") {
+      foundId = true;
       status = readBytesValue(reader, request.userId);
     } else if (key == "name") {
       status = readTextValue(reader, request.userName);
@@ -207,6 +214,9 @@ Status parseUser(Reader& reader, MakeCredentialRequest& request) {
         request.userDisplayName.size() > kMaxUserDisplayNameLength) {
       return Status::INVALID_PARAMETER;
     }
+  }
+  if (!foundId) {
+    return Status::MISSING_PARAMETER;
   }
   return Status::OK;
 }

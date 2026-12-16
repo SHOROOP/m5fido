@@ -2125,6 +2125,70 @@ void test_dispatch_missing_parameter(void) {
   TEST_ASSERT_EQUAL_size_t(0, response.size());
 }
 
+void test_dispatch_makecredential_requires_entity_ids(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  ui::FakeUi ui;
+  CountingAuthenticator authenticator(crypto, store, ui);
+  util::Bytes response;
+
+  auto paramsWithMissingEntity = [](bool omitRpId, bool omitUserId) {
+    const uint8_t hash[32] = {0};
+    const uint8_t userId[1] = {0x42};
+    uint8_t buf[256];
+    cbor::Writer writer(buf, sizeof(buf));
+    TEST_ASSERT_TRUE(writer.beginMap(4));
+    TEST_ASSERT_TRUE(writer.writeUint(0x01));
+    TEST_ASSERT_TRUE(writer.writeBytes(util::ByteSpan(hash, sizeof(hash))));
+    TEST_ASSERT_TRUE(writer.writeUint(0x02));
+    TEST_ASSERT_TRUE(writer.beginMap(1));
+    if (omitRpId) {
+      TEST_ASSERT_TRUE(writer.writeText(textSpan("name")));
+      TEST_ASSERT_TRUE(writer.writeText(textSpan("Example")));
+    } else {
+      TEST_ASSERT_TRUE(writer.writeText(textSpan("id")));
+      TEST_ASSERT_TRUE(writer.writeText(textSpan("example.com")));
+    }
+    TEST_ASSERT_TRUE(writer.writeUint(0x03));
+    TEST_ASSERT_TRUE(writer.beginMap(1));
+    if (omitUserId) {
+      TEST_ASSERT_TRUE(writer.writeText(textSpan("name")));
+      TEST_ASSERT_TRUE(writer.writeText(textSpan("alice")));
+    } else {
+      TEST_ASSERT_TRUE(writer.writeText(textSpan("id")));
+      TEST_ASSERT_TRUE(
+          writer.writeBytes(util::ByteSpan(userId, sizeof(userId))));
+    }
+    TEST_ASSERT_TRUE(writer.writeUint(0x04));
+    TEST_ASSERT_TRUE(writer.beginArray(1));
+    TEST_ASSERT_TRUE(writer.beginMap(1));
+    TEST_ASSERT_TRUE(writer.writeText(textSpan("alg")));
+    TEST_ASSERT_TRUE(writer.writeInt(-7));
+    const util::ByteSpan encoded = writer.result();
+    return util::Bytes(encoded.data, encoded.data + encoded.size);
+  };
+
+  // RP entity map without mandatory "id".
+  const util::Bytes missingRpId = paramsWithMissingEntity(true, false);
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::MISSING_PARAMETER),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x01, missingRpId)), response,
+          authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.makeCredentialCalls);
+
+  // User entity map without mandatory "id".
+  const util::Bytes missingUserId = paramsWithMissingEntity(false, true);
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::MISSING_PARAMETER),
+      static_cast<int>(ctap::dispatch(
+          spanOf(requestWithCommand(0x01, missingUserId)), response,
+          authenticator)));
+  TEST_ASSERT_EQUAL_INT(0, authenticator.makeCredentialCalls);
+}
+
 namespace {
 
 // Full makeCredential parameters with a caller-supplied, already-encoded
@@ -6925,6 +6989,7 @@ int main(int, char **) {
   RUN_TEST(test_dispatch_unknown_command);
   RUN_TEST(test_dispatch_invalid_cbor);
   RUN_TEST(test_dispatch_missing_parameter);
+  RUN_TEST(test_dispatch_makecredential_requires_entity_ids);
   RUN_TEST(test_dispatch_rejects_malformed_algorithms);
   RUN_TEST(test_dispatch_rejects_oversized_user_id);
   RUN_TEST(test_dispatch_rejects_oversized_user_name);
