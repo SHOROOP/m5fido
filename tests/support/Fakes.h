@@ -111,6 +111,7 @@ class FakeCrypto : public Crypto {
       return false;
     }
     util::Bytes joined;
+    joined.reserve(priv.size + hash32.size);
     util::SecureClearGuard clearJoined(joined);
     joined.insert(joined.end(), priv.data, priv.data + priv.size);
     joined.insert(joined.end(), hash32.data, hash32.data + hash32.size);
@@ -147,6 +148,7 @@ class FakeCrypto : public Crypto {
       return util::Bytes{};
     }
     util::Bytes joined;
+    joined.reserve(key.size + (message.data != nullptr ? message.size : 0));
     util::SecureClearGuard clearJoined(joined);
     joined.insert(joined.end(), key.data, key.data + key.size);
     if (message.data != nullptr && message.size > 0) {

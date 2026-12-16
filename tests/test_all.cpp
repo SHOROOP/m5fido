@@ -3410,6 +3410,64 @@ void test_makecredential_store_write_failure_is_not_full(void) {
       static_cast<int>(authenticator.makeCredential(request, response)));
 }
 
+void test_getassertion_key_copies_are_wiped(void) {
+  crypto::FakeCrypto crypto;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(crypto, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes rpHash = crypto.sha256(textSpan("example.com"));
+
+  // Self-contained allowList credential: candidate copies the unwrapped key.
+  const util::Bytes nonResidentKey = wipeTestKey(31);
+  const util::Bytes nonResidentId =
+      store.makeCredentialId(spanOf(nonResidentKey), spanOf(rpHash));
+  TEST_ASSERT_TRUE(nonResidentId.size() > 0);
+  ui::FakeUi ui;
+  fido2::Authenticator authenticator(crypto, store, ui);
+  ctap::GetAssertionRequest request = baseGetAssertionRequest();
+  request.allowList.push_back(nonResidentId);
+  util::Bytes response;
+  beginWipeProbe(spanOf(nonResidentKey));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(request, response)));
+  TEST_ASSERT_EQUAL_size_t(0, endWipeProbe());
+  authenticator.cancel();
+
+  // Resident allowList credential: record and candidate both copy the key.
+  const util::Bytes residentKey = wipeTestKey(32);
+  const util::Bytes residentId =
+      store.makeCredentialId(spanOf(residentKey), spanOf(rpHash));
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(residentKey, residentId, "example.com",
+                                  "alice")));
+  ctap::GetAssertionRequest residentAllow = baseGetAssertionRequest();
+  residentAllow.allowList.push_back(residentId);
+  response.clear();
+  beginWipeProbe(spanOf(residentKey));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(residentAllow, response)));
+  TEST_ASSERT_EQUAL_size_t(0, endWipeProbe());
+  authenticator.cancel();
+
+  // Resident lookup without allowList: the records vector and candidate copies
+  // must not outlive the call unwiped.
+  const util::Bytes rpKey = wipeTestKey(33);
+  const util::Bytes rpId = store.makeCredentialId(spanOf(rpKey), spanOf(rpHash));
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(rpKey, rpId, "example.com", "bob")));
+  ctap::GetAssertionRequest residentRequest = baseGetAssertionRequest();
+  residentRequest.rk = true;
+  response.clear();
+  beginWipeProbe(spanOf(rpKey));
+  TEST_ASSERT_EQUAL_INT(
+      static_cast<int>(ctap::Status::OK),
+      static_cast<int>(authenticator.getAssertion(residentRequest, response)));
+  TEST_ASSERT_EQUAL_size_t(0, endWipeProbe());
+  authenticator.cancel();
+}
+
 void test_getassertion_by_allow_list(void) {
   crypto::FakeCrypto crypto;
   storage::MemoryStorageBackend backend;
@@ -6751,6 +6809,7 @@ int main(int, char **) {
   RUN_TEST(test_credential_id_tamper);
   RUN_TEST(test_save_load_resident);
   RUN_TEST(test_credentialstore_private_key_copies_are_wiped);
+  RUN_TEST(test_getassertion_key_copies_are_wiped);
   RUN_TEST(test_credentialstore_list_and_erase_compacts);
   RUN_TEST(test_nvs_alias_and_empty_value_rules);
   RUN_TEST(test_store_failed_count_read_does_not_overwrite_credentials);

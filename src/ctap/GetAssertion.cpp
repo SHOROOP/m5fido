@@ -113,6 +113,7 @@ ctap::Status Authenticator::getAssertion(
       }
 
       PendingAssertion candidate;
+      util::SecureClearGuard clearCandidate(candidate.privateKey);
       candidate.rpId = request.rpId;
       candidate.rpIdHash = rpIdHash;
       candidate.clientDataHash = request.clientDataHash;
@@ -120,6 +121,7 @@ ctap::Status Authenticator::getAssertion(
       candidate.privateKey = privateKey;
 
       storage::CredentialRecord record;
+      util::SecureClearGuard clearRecord(record.privateKey);
       const storage::CredentialStore::RecordLookup lookup =
           store_.lookupByCredentialId(assertionSpanOf(id), record);
       if (lookup == storage::CredentialStore::RecordLookup::ReadFailed) {
@@ -158,6 +160,7 @@ ctap::Status Authenticator::getAssertion(
         continue;
       }
       PendingAssertion candidate;
+      util::SecureClearGuard clearCandidate(candidate.privateKey);
       candidate.rpId = request.rpId;
       candidate.rpIdHash = rpIdHash;
       candidate.clientDataHash = request.clientDataHash;
@@ -170,6 +173,9 @@ ctap::Status Authenticator::getAssertion(
       candidate.discoverable = true;
       candidate.persisted = true;
       pendingAssertions_.push_back(candidate);
+    }
+    for (size_t i = 0; i < records.size(); ++i) {
+      util::secureClear(records[i].privateKey);
     }
     if (pendingAssertions_.empty()) {
       return ctap::Status::NO_CREDENTIALS;
