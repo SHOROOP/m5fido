@@ -124,7 +124,7 @@ util::Bytes MbedTlsCrypto::aesGcmEncrypt(util::ByteSpan key, util::ByteSpan iv,
 bool MbedTlsCrypto::aesGcmDecrypt(util::ByteSpan key, util::ByteSpan iv,
                                   util::ByteSpan aad, util::ByteSpan ciphertext,
                                   util::Bytes& plaintext) {
-  plaintext.clear();
+  util::secureClear(plaintext);
   if (!validAesKey(key) || iv.data == nullptr || iv.size == 0 ||
       ciphertext.size < kTagLength) {
     return false;
@@ -144,7 +144,7 @@ bool MbedTlsCrypto::aesGcmDecrypt(util::ByteSpan key, util::ByteSpan iv,
   mbedtls_gcm_free(&gcm);
 
   if (ret != 0) {
-    plaintext.clear();
+    util::secureClear(plaintext);
     return false;
   }
   return true;
@@ -331,7 +331,7 @@ bool MbedTlsCrypto::aes256CbcEncrypt(util::ByteSpan key32,
 bool MbedTlsCrypto::aes256CbcDecrypt(util::ByteSpan key32,
                                      util::ByteSpan ciphertext,
                                      util::Bytes& plaintext) {
-  plaintext.clear();
+  util::secureClear(plaintext);
   if (key32.data == nullptr || key32.size != 32 || ciphertext.data == nullptr ||
       ciphertext.size == 0 || ciphertext.size % 16 != 0) {
     return false;
@@ -371,7 +371,7 @@ bool MbedTlsCrypto::aes256CbcDecrypt(util::ByteSpan key32,
   mbedtls_cipher_free(&ctx);
 
   if (ret != 0 || produced + finished != ciphertext.size) {
-    plaintext.clear();
+    util::secureClear(plaintext);
     return false;
   }
   return true;

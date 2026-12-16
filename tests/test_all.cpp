@@ -5088,6 +5088,57 @@ void test_mbedtls_aes_cbc_gcm_known_answers(void) {
   TEST_ASSERT_EQUAL_size_t(0, opened.size());
 }
 
+void test_mbedtls_decrypt_failure_wipes_plaintext_buffer(void) {
+  crypto::MbedTlsCrypto crypto;
+  const util::Bytes gcmKey(32, 0x22);
+  const util::Bytes iv(12, 0x33);
+  const util::Bytes aad(4, 0x44);
+  const util::Bytes block(16, 0x55);
+  const util::Bytes sealed =
+      crypto.aesGcmEncrypt(spanOf(gcmKey), spanOf(iv), spanOf(aad), spanOf(block));
+  TEST_ASSERT_EQUAL_size_t(block.size() + 16, sealed.size());
+  util::Bytes tampered = sealed;
+  tampered.back() ^= 0x01;
+
+  const util::Bytes secretChunk(16, 0xAB);
+  util::Bytes oldPlaintext;
+  for (int i = 0; i < 4; ++i) {
+    oldPlaintext.insert(oldPlaintext.end(), secretChunk.begin(),
+                        secretChunk.end());
+  }
+
+  // Auth failure after output is allocated must not leave the old secret in
+  // the retained buffer when the vector is released.
+  bool gcmOk = true;
+  size_t gcmLeaks = 0;
+  {
+    util::Bytes plaintext = oldPlaintext;
+    beginWipeProbe(spanOf(secretChunk));
+    gcmOk = crypto.aesGcmDecrypt(spanOf(gcmKey), spanOf(iv), spanOf(aad),
+                                 spanOf(tampered), plaintext);
+    TEST_ASSERT_EQUAL_size_t(0, plaintext.size());
+  }
+  gcmLeaks = endWipeProbe();
+  TEST_ASSERT_FALSE(gcmOk);
+  TEST_ASSERT_EQUAL_size_t(0, gcmLeaks);
+
+  // Early CBC validation failure also releases a caller-provided buffer.
+  const util::Bytes oddCipher(17, 0x66);
+  const util::Bytes cbcKey(32, 0x77);
+  bool cbcOk = true;
+  size_t cbcLeaks = 0;
+  {
+    util::Bytes plaintext = oldPlaintext;
+    beginWipeProbe(spanOf(secretChunk));
+    cbcOk = crypto.aes256CbcDecrypt(spanOf(cbcKey), spanOf(oddCipher),
+                                    plaintext);
+    TEST_ASSERT_EQUAL_size_t(0, plaintext.size());
+  }
+  cbcLeaks = endWipeProbe();
+  TEST_ASSERT_FALSE(cbcOk);
+  TEST_ASSERT_EQUAL_size_t(0, cbcLeaks);
+}
+
 void test_mbedtls_ecdsa_ecdh_known_answers(void) {
   crypto::MbedTlsCrypto crypto;
 
@@ -6934,6 +6985,7 @@ int main(int, char **) {
   RUN_TEST(test_mbedtls_reseed_refreshes_hardware_entropy);
   RUN_TEST(test_mbedtls_sha256_hmac_known_answers);
   RUN_TEST(test_mbedtls_aes_cbc_gcm_known_answers);
+  RUN_TEST(test_mbedtls_decrypt_failure_wipes_plaintext_buffer);
   RUN_TEST(test_mbedtls_ecdsa_ecdh_known_answers);
   RUN_TEST(test_mbedtls_platform_key_is_fresh);
   RUN_TEST(test_clientpin_setpin_policy_and_protocol);
