@@ -73,7 +73,8 @@ class FakeCrypto : public Crypto {
     for (size_t i = 0; i < ctLen; ++i) {
       pt[i] = ciphertext.data[i] ^ key.data[(i + streamOffset) % keyLen];
     }
-    plaintext = pt;
+    plaintext.swap(pt);
+    util::secureClear(pt);
     return true;
   }
 
@@ -109,8 +110,11 @@ class FakeCrypto : public Crypto {
     if (priv.data == nullptr || hash32.data == nullptr) {
       return false;
     }
-    sigDer.insert(sigDer.end(), priv.data, priv.data + priv.size);
-    sigDer.insert(sigDer.end(), hash32.data, hash32.data + hash32.size);
+    util::Bytes joined;
+    util::SecureClearGuard clearJoined(joined);
+    joined.insert(joined.end(), priv.data, priv.data + priv.size);
+    joined.insert(joined.end(), hash32.data, hash32.data + hash32.size);
+    sigDer = fakeSha256(util::ByteSpan{joined.data(), joined.size()});
     return true;
   }
 
@@ -143,6 +147,7 @@ class FakeCrypto : public Crypto {
       return util::Bytes{};
     }
     util::Bytes joined;
+    util::SecureClearGuard clearJoined(joined);
     joined.insert(joined.end(), key.data, key.data + key.size);
     if (message.data != nullptr && message.size > 0) {
       joined.insert(joined.end(), message.data, message.data + message.size);

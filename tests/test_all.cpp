@@ -2,7 +2,9 @@
 
 #include <cctype>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <new>
@@ -40,6 +42,80 @@
 #include "../src/util/CancelFlag.h"
 
 size_t g_espRandomCalls = 0;
+
+namespace {
+
+// Test-only allocation tracker used to prove secrets are zeroed before their
+// heap buffers are released.
+bool g_wipeProbeArmed = false;
+uint8_t g_wipeProbeSecret[32] = {0};
+size_t g_wipeProbeSecretSize = 0;
+size_t g_wipeProbeLeaks = 0;
+
+struct alignas(std::max_align_t) TrackedAllocationHeader {
+  size_t size;
+};
+
+void* allocateTracked(std::size_t size) {
+  void* raw = std::malloc(sizeof(TrackedAllocationHeader) + size);
+  if (raw == nullptr) {
+    return nullptr;
+  }
+  static_cast<TrackedAllocationHeader*>(raw)->size = size;
+  return static_cast<TrackedAllocationHeader*>(raw) + 1;
+}
+
+void releaseTracked(void* ptr) noexcept {
+  if (ptr == nullptr) {
+    return;
+  }
+  auto* header = static_cast<TrackedAllocationHeader*>(ptr) - 1;
+  if (g_wipeProbeArmed && g_wipeProbeSecretSize > 0 &&
+      header->size >= g_wipeProbeSecretSize) {
+    const auto* bytes = static_cast<const uint8_t*>(ptr);
+    for (size_t i = 0; i + g_wipeProbeSecretSize <= header->size; ++i) {
+      if (std::memcmp(bytes + i, g_wipeProbeSecret,
+                      g_wipeProbeSecretSize) == 0) {
+        ++g_wipeProbeLeaks;
+        break;
+      }
+    }
+  }
+  std::free(header);
+}
+
+}  // namespace
+
+void* operator new(std::size_t size) {
+  void* ptr = allocateTracked(size);
+  if (ptr == nullptr) {
+    throw std::bad_alloc();
+  }
+  return ptr;
+}
+
+void* operator new[](std::size_t size) { return ::operator new(size); }
+
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+  return allocateTracked(size);
+}
+
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+  return allocateTracked(size);
+}
+
+void operator delete(void* ptr) noexcept { releaseTracked(ptr); }
+void operator delete[](void* ptr) noexcept { releaseTracked(ptr); }
+void operator delete(void* ptr, std::size_t) noexcept { releaseTracked(ptr); }
+void operator delete[](void* ptr, std::size_t) noexcept {
+  releaseTracked(ptr);
+}
+void operator delete(void* ptr, const std::nothrow_t&) noexcept {
+  releaseTracked(ptr);
+}
+void operator delete[](void* ptr, const std::nothrow_t&) noexcept {
+  releaseTracked(ptr);
+}
 
 // Stand-in for the ESP32 hardware RNG used by MbedTlsCrypto in native tests.
 extern "C" void esp_fill_random(void* buf, size_t len) {
@@ -84,6 +160,34 @@ util::ByteSpan spanOf(const util::Bytes& bytes) {
 
 util::ByteSpan spanOf(const uint8_t* data, size_t size) {
   return util::ByteSpan{data, size};
+}
+
+util::Bytes wipeTestKey(uint8_t seed) {
+  util::Bytes key(32, 0);
+  uint32_t value = 0x9E3779B9u ^ (static_cast<uint32_t>(seed) * 0x85EBCA6Bu);
+  for (size_t i = 0; i < key.size(); ++i) {
+    value ^= value << 13;
+    value ^= value >> 17;
+    value ^= value << 5;
+    key[i] = static_cast<uint8_t>(value & 0xFF);
+  }
+  return key;
+}
+
+void beginWipeProbe(util::ByteSpan secret) {
+  TEST_ASSERT_TRUE(secret.data != nullptr);
+  TEST_ASSERT_TRUE(secret.size > 0);
+  TEST_ASSERT_TRUE(secret.size <= sizeof(g_wipeProbeSecret));
+  std::memcpy(g_wipeProbeSecret, secret.data, secret.size);
+  g_wipeProbeSecretSize = secret.size;
+  g_wipeProbeLeaks = 0;
+  g_wipeProbeArmed = true;
+}
+
+size_t endWipeProbe() {
+  g_wipeProbeArmed = false;
+  g_wipeProbeSecretSize = 0;
+  return g_wipeProbeLeaks;
 }
 
 uint8_t mbedHexNibble(char c) {
@@ -985,6 +1089,69 @@ void test_save_load_resident(void) {
   TEST_ASSERT_TRUE(reopened.loadByCredentialId(spanOf(id), reopenedRecord));
   assertSameBytes(expected.privateKey, reopenedRecord.privateKey);
   assertSameBytes(expected.credentialId, reopenedRecord.credentialId);
+}
+
+void test_credentialstore_private_key_copies_are_wiped(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+
+  const util::Bytes keyA = wipeTestKey(1);
+  const util::Bytes keyB = wipeTestKey(2);
+  const util::Bytes rpHash = fake.sha256(textSpan("example.com"));
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA), spanOf(rpHash));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB), spanOf(rpHash));
+  TEST_ASSERT_TRUE(idA.size() > 0);
+  TEST_ASSERT_TRUE(idB.size() > 0);
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(keyA, idA, "example.com", "alice")));
+  TEST_ASSERT_TRUE(
+      store.save(sampleCredential(keyB, idB, "example.com", "bob")));
+
+  beginWipeProbe(spanOf(keyA));
+  const util::Bytes made = store.makeCredentialId(spanOf(keyA), spanOf(rpHash));
+  const size_t makeLeaks = endWipeProbe();
+  TEST_ASSERT_EQUAL_size_t(0, makeLeaks);
+  TEST_ASSERT_TRUE(made.size() > 0);
+
+  util::Bytes unwrapped;
+  beginWipeProbe(spanOf(keyA));
+  const bool unwrapOk =
+      store.unwrapCredentialId(spanOf(made), spanOf(rpHash), unwrapped);
+  const size_t unwrapLeaks = endWipeProbe();
+  TEST_ASSERT_TRUE(unwrapOk);
+  TEST_ASSERT_EQUAL_size_t(0, unwrapLeaks);
+  assertSameBytes(keyA, unwrapped);
+  util::secureClear(unwrapped);
+
+  storage::CredentialRecord loaded;
+  beginWipeProbe(spanOf(keyB));
+  const bool loadOk = store.loadByCredentialId(spanOf(idB), loaded);
+  const size_t loadLeaks = endWipeProbe();
+  TEST_ASSERT_TRUE(loadOk);
+  TEST_ASSERT_EQUAL_size_t(0, loadLeaks);
+  assertSameBytes(keyB, loaded.privateKey);
+  util::secureClear(loaded.privateKey);
+
+  const util::Bytes unknownId = {0x01, 0x02};
+  storage::CredentialRecord missing;
+  beginWipeProbe(spanOf(keyA));
+  const bool missingOk = store.loadByCredentialId(spanOf(unknownId), missing);
+  const size_t missingLeaks = endWipeProbe();
+  TEST_ASSERT_FALSE(missingOk);
+  TEST_ASSERT_EQUAL_size_t(0, missingLeaks);
+
+  std::vector<storage::CredentialRecord> records;
+  beginWipeProbe(spanOf(keyA));
+  const bool findOk = store.findByRpId("example.com", records);
+  const size_t findLeaks = endWipeProbe();
+  TEST_ASSERT_TRUE(findOk);
+  TEST_ASSERT_EQUAL_size_t(0, findLeaks);
+  TEST_ASSERT_EQUAL_size_t(2, records.size());
+  for (size_t i = 0; i < records.size(); ++i) {
+    util::secureClear(records[i].privateKey);
+  }
 }
 
 void test_credentialstore_list_and_erase_compacts(void) {
@@ -6583,6 +6750,7 @@ int main(int, char **) {
   RUN_TEST(test_credential_id_roundtrip);
   RUN_TEST(test_credential_id_tamper);
   RUN_TEST(test_save_load_resident);
+  RUN_TEST(test_credentialstore_private_key_copies_are_wiped);
   RUN_TEST(test_credentialstore_list_and_erase_compacts);
   RUN_TEST(test_nvs_alias_and_empty_value_rules);
   RUN_TEST(test_store_failed_count_read_does_not_overwrite_credentials);

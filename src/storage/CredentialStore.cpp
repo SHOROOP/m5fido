@@ -239,7 +239,11 @@ util::Bytes CredentialStore::makeCredentialId(util::ByteSpan privateKey,
     return result;
   }
 
-  util::Bytes plaintext = util::toBytes(privateKey);
+  util::Bytes plaintext;
+  plaintext.reserve(privateKey.size + kBindingSize);
+  util::SecureClearGuard clearPlaintext(plaintext);
+  plaintext.insert(plaintext.end(), privateKey.data,
+                   privateKey.data + privateKey.size);
   plaintext.insert(plaintext.end(), rpIdHash.data,
                    rpIdHash.data + kBindingSize);
   const util::Bytes header = {kIdMarker, kIdVersion};
@@ -278,6 +282,7 @@ bool CredentialStore::unwrapCredentialId(util::ByteSpan id,
   const util::ByteSpan ciphertext(id.data + kIdHeaderSize,
                                   id.size - kIdHeaderSize);
   util::Bytes plaintext;
+  util::SecureClearGuard clearPlaintext(plaintext);
   if (!crypto_.aesGcmDecrypt(spanOf(deviceSecret_), spanOf(iv), aad,
                              ciphertext, plaintext) ||
       plaintext.size() <= kBindingSize) {
@@ -361,10 +366,10 @@ bool CredentialStore::readRecord(uint32_t index, CredentialRecord& record) {
     return false;
   }
   util::Bytes privateKey;
+  util::SecureClearGuard clearPrivateKey(privateKey);
   if (!crypto_.aesGcmDecrypt(spanOf(deviceSecret_), spanOf(iv),
                              spanOf(record.rpId), spanOf(sealed),
                              privateKey)) {
-    util::secureClear(privateKey);
     return false;
   }
   record.privateKey = privateKey;
@@ -404,6 +409,7 @@ CredentialStore::RecordLookup CredentialStore::lookupByCredentialId(
       continue;
     }
     CredentialRecord candidate;
+    util::SecureClearGuard clearCandidate(candidate.privateKey);
     if (!readRecord(i, candidate)) {
       return RecordLookup::ReadFailed;
     }
@@ -433,10 +439,9 @@ bool CredentialStore::findByRpId(const std::string& rpId,
   }
   for (uint32_t i = 0; i < total; ++i) {
     CredentialRecord candidate;
+    util::SecureClearGuard clearCandidate(candidate.privateKey);
     if (readRecord(i, candidate) && candidate.rpId == rpId) {
       records.push_back(candidate);
-    } else {
-      util::secureClear(candidate.privateKey);
     }
   }
   return true;
