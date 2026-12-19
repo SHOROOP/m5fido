@@ -6262,6 +6262,38 @@ void test_fidoble_queue_stops_on_disconnect(void) {
   TEST_ASSERT_EQUAL_size_t(1, pending.size());
 }
 
+void test_fidoble_queued_payloads_are_wiped(void) {
+  struct Request {
+    util::Bytes payload;
+  };
+
+  util::Bytes secret = wipeTestKey(91);
+  beginWipeProbe(spanOf(secret));
+  {
+    std::queue<Request> queue;
+    Request r;
+    r.payload = std::move(secret);
+    queue.push(std::move(r));
+    fido_ble::clearRequestPayloads(queue);
+    TEST_ASSERT_TRUE(queue.empty());
+  }
+  TEST_ASSERT_EQUAL_size_t(0, endWipeProbe());
+
+  util::Bytes drainedSecret = wipeTestKey(92);
+  beginWipeProbe(spanOf(drainedSecret));
+  {
+    std::queue<Request> drained;
+    Request r;
+    r.payload = std::move(drainedSecret);
+    drained.push(std::move(r));
+    std::atomic<bool> disconnect{false};
+    TEST_ASSERT_TRUE(fido_ble::drainRequests(
+        drained, disconnect,
+        [](Request& request) { fido_ble::clearRequestPayload(request); }));
+  }
+  TEST_ASSERT_EQUAL_size_t(0, endWipeProbe());
+}
+
 void test_ctap_is_cancel_request_both_encodings(void) {
   const util::Bytes prefixed = {0x03, 0xA0};
   TEST_ASSERT_TRUE(ctap::isCancelRequest(spanOf(prefixed)));
@@ -7184,5 +7216,6 @@ int main(int, char **) {
   RUN_TEST(test_fidoble_fragment_size_from_mtu);
   RUN_TEST(test_fidoble_queue_full_boundary);
   RUN_TEST(test_fidoble_queue_stops_on_disconnect);
+  RUN_TEST(test_fidoble_queued_payloads_are_wiped);
   return UNITY_END();
 }

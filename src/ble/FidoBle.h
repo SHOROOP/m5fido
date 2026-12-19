@@ -60,6 +60,19 @@ constexpr uint16_t kRequestedMtu = 517;  // 514-byte ATT payload, > 512.
 constexpr size_t kMaxQueuedRequests = 4;
 inline bool queueIsFull(size_t queued) { return queued >= kMaxQueuedRequests; }
 
+template <typename Request>
+inline void clearRequestPayload(Request& request) {
+  util::secureClear(request.payload);
+}
+
+template <typename Queue>
+inline void clearRequestPayloads(Queue& queue) {
+  while (!queue.empty()) {
+    clearRequestPayload(queue.front());
+    queue.pop();
+  }
+}
+
 // Returns false on disconnect and leaves unhandled requests in the queue.
 template <typename Request, typename Handle>
 bool drainRequests(std::queue<Request>& pending, std::atomic<bool>& disconnect,
@@ -68,8 +81,9 @@ bool drainRequests(std::queue<Request>& pending, std::atomic<bool>& disconnect,
     if (disconnect.exchange(false)) {
       return false;
     }
-    handle(std::move(pending.front()));
+    Request request = std::move(pending.front());
     pending.pop();
+    handle(request);
   }
   return true;
 }

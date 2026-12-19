@@ -184,6 +184,7 @@ struct FidoBle::Impl {
 
     if (queueIsFull(requests.size())) {
       // Reply and log from loop(), never from the BLE callback.
+      util::secureClear(request.payload);
       ++droppedRequests;
       return;
     }
@@ -195,9 +196,7 @@ struct FidoBle::Impl {
     passkey.store(0);
     std::lock_guard<std::mutex> lock(stateMutex);
     assembler.reset();
-    while (!requests.empty()) {
-      requests.pop();
-    }
+    clearRequestPayloads(requests);
     keepaliveActive = false;
     restartAdvertising = true;
     peerConnected = false;
@@ -463,6 +462,7 @@ void FidoBle::loop() {
   }
   const bool completed = drainRequests(pending, impl_->disconnectCancel,
                                       [this](Request request) {
+    util::SecureClearGuard clearPayload(request.payload);
     if (request.cmd == CMD_CANCEL || request.cancel) {
       // No reply on the status characteristic: a cancel closes the pending
       // prompt via the atomic flag and must not produce a second success.
@@ -507,6 +507,7 @@ void FidoBle::loop() {
     }
   });
   if (!completed) {
+    clearRequestPayloads(pending);
     impl_->auth.cancel();
   }
   if (dropped != 0) {
