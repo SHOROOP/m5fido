@@ -1346,7 +1346,7 @@ class SlotWriteRecordingBackend : public storage::MemoryStorageBackend {
   }
 };
 
-void test_credentialstore_save_reuses_orphan_slot(void) {
+void test_credentialstore_save_fails_closed_when_count_missing(void) {
   SlotWriteRecordingBackend backend;
   crypto::FakeCrypto fake;
   storage::CredentialStore store(fake, backend);
@@ -1359,22 +1359,25 @@ void test_credentialstore_save_reuses_orphan_slot(void) {
   util::Bytes before;
   TEST_ASSERT_TRUE(backend.read("cred_0", before));
 
-  // Simulate a lost count write: slot 0 holds a record but count says zero.
-  // That record was never exposed to a host, so the next save may reuse it.
+  // Simulate a lost count key while slot 0 still holds a record. A missing
+  // count must not be trusted as zero and overwrite the existing credential.
   TEST_ASSERT_TRUE(backend.erase("cred_count"));
   const size_t writesBefore = backend.recordWrites;
   const util::Bytes keyB = patternedBytes(32, 32, 2);
   const util::Bytes idB = store.makeCredentialId(spanOf(keyB));
-  TEST_ASSERT_TRUE(
+  TEST_ASSERT_FALSE(
       store.save(sampleCredential(keyB, idB, "b.example", "bob")));
-  TEST_ASSERT_EQUAL_size_t(writesBefore + 1, backend.recordWrites);
+  TEST_ASSERT_EQUAL_size_t(writesBefore, backend.recordWrites);
 
   util::Bytes after;
   TEST_ASSERT_TRUE(backend.read("cred_0", after));
-  TEST_ASSERT_TRUE(before != after);
+  assertSameBytes(before, after);
+
+  const util::Bytes countOne = {0x00, 0x00, 0x00, 0x01};
+  TEST_ASSERT_TRUE(backend.write("cred_count", spanOf(countOne)));
   storage::CredentialRecord loaded;
-  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idB), loaded));
-  TEST_ASSERT_FALSE(store.loadByCredentialId(spanOf(idA), loaded));
+  TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idA), loaded));
+  TEST_ASSERT_FALSE(store.loadByCredentialId(spanOf(idB), loaded));
 }
 
 void test_credentialstore_save_uses_next_free_slot(void) {
@@ -6964,7 +6967,7 @@ int main(int, char **) {
   RUN_TEST(test_store_failed_count_read_does_not_overwrite_credentials);
   RUN_TEST(test_credentialstore_rejects_oversized_count_without_touching_slots);
   RUN_TEST(test_credentialstore_rejects_short_count_value);
-  RUN_TEST(test_credentialstore_save_reuses_orphan_slot);
+  RUN_TEST(test_credentialstore_save_fails_closed_when_count_missing);
   RUN_TEST(test_credentialstore_save_uses_next_free_slot);
   RUN_TEST(test_credentialstore_erase_one_survives_write_failure);
   RUN_TEST(test_credentialstore_erase_one_failed_erase_hides_orphan);

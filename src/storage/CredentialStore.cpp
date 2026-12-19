@@ -385,6 +385,15 @@ bool CredentialStore::save(const CredentialRecord& record) {
   if (!count(total) || total >= kMaxCredentials) {
     return false;
   }
+  // A missing count key must not be trusted as zero: if any record slot
+  // exists, writing slot 0 would destroy a credential whose count was lost.
+  if (!backend_.exists(kCountKey)) {
+    for (uint32_t i = 0; i < kMaxCredentials; ++i) {
+      if (backend_.exists(recordKey(i).c_str())) {
+        return false;
+      }
+    }
+  }
   // A slot past the count was never exposed to a host; overwriting it clears
   // orphans left by an interrupted erase or count write.
   if (!writeRecord(total, record)) {
