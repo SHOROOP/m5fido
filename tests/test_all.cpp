@@ -1676,6 +1676,24 @@ void test_find_by_rp_id(void) {
   TEST_ASSERT_EQUAL_size_t(0, found.size());
 }
 
+void test_credentialstore_pin_hash_copies_are_wiped(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes pin = {0x31, 0x32, 0x33, 0x34};
+  const util::Bytes pinHash = fake.sha256(spanOf(pin));
+  TEST_ASSERT_EQUAL_size_t(32, pinHash.size());
+
+  beginWipeProbe(spanOf(pinHash));
+  TEST_ASSERT_TRUE(store.setPin(spanOf(pin)));
+  TEST_ASSERT_EQUAL_size_t(0, endWipeProbe());
+
+  beginWipeProbe(spanOf(pinHash));
+  TEST_ASSERT_TRUE(store.verifyPin(spanOf(pin)));
+  TEST_ASSERT_EQUAL_size_t(0, endWipeProbe());
+}
+
 void test_pin_retry_lock(void) {
   crypto::FakeCrypto fake;
   storage::MemoryStorageBackend backend;
@@ -7009,6 +7027,7 @@ int main(int, char **) {
   RUN_TEST(test_credentialstore_erase_all_stops_on_slot_failure);
   RUN_TEST(test_credentialstore_list_skips_corrupt_record);
   RUN_TEST(test_find_by_rp_id);
+  RUN_TEST(test_credentialstore_pin_hash_copies_are_wiped);
   RUN_TEST(test_pin_retry_lock);
   RUN_TEST(test_factory_reset_clears_all);
   RUN_TEST(test_credential_id_rp_binding);

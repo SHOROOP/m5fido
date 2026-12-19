@@ -611,7 +611,8 @@ bool CredentialStore::setPin(util::ByteSpan pin) {
   if (!ensureSecret() || pin.data == nullptr || pin.size == 0) {
     return false;
   }
-  const util::Bytes hash = crypto_.sha256(pin);
+  util::Bytes hash = crypto_.sha256(pin);
+  util::SecureClearGuard clearHash(hash);
   if (hash.size() != 32) {
     return false;
   }
@@ -658,7 +659,8 @@ bool CredentialStore::verifyPin(util::ByteSpan pin) {
   if (pin.data == nullptr || pin.size == 0) {
     return false;
   }
-  const util::Bytes suppliedHash = crypto_.sha256(pin);
+  util::Bytes suppliedHash = crypto_.sha256(pin);
+  util::SecureClearGuard clearSupplied(suppliedHash);
   if (suppliedHash.size() != 32) {
     return false;
   }
