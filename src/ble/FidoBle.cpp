@@ -81,6 +81,7 @@ struct FidoBle::Impl {
   std::mutex stateMutex;
   FrameAssembler assembler;
   std::queue<Request> requests;
+  std::queue<uint8_t> droppedCommands;
   bool restartAdvertising;
   bool keepaliveActive;
   uint32_t droppedRequests;
@@ -113,6 +114,7 @@ struct FidoBle::Impl {
   }
 
   bool peerIsBonded() {
+    std::lock_guard<std::mutex> lock(stateMutex);
     if (!peerConnected) {
       return false;
     }
@@ -183,8 +185,11 @@ struct FidoBle::Impl {
     }
 
     if (queueIsFull(requests.size())) {
-      // Reply and log from loop(), never from the BLE callback.
+      // Reply from loop(), never from the BLE callback. A dropped request
+      // without a response leaves the host waiting until its transport times
+      // out.
       util::secureClear(request.payload);
+      droppedCommands.push(request.cmd);
       ++droppedRequests;
       return;
     }
@@ -440,6 +445,7 @@ void FidoBle::loop() {
   bool restart = false;
   uint32_t dropped = 0;
   std::queue<Request> pending;
+  std::queue<uint8_t> droppedCommands;
   {
     std::lock_guard<std::mutex> lock(impl_->stateMutex);
     restart = impl_->restartAdvertising;
@@ -447,6 +453,7 @@ void FidoBle::loop() {
     dropped = impl_->droppedRequests;
     impl_->droppedRequests = 0;
     std::swap(pending, impl_->requests);
+    std::swap(droppedCommands, impl_->droppedCommands);
   }
   // A disconnect with no active prompt leaves no queued CANCEL; clear pending
   // CTAP state here instead of from the BLE callback.
@@ -459,6 +466,14 @@ void FidoBle::loop() {
   if (dropped != 0) {
     Serial.printf("BLE: request queue full, %u frame(s) dropped\n",
                   static_cast<unsigned>(dropped));
+  }
+  while (!droppedCommands.empty()) {
+    const uint8_t cmd = droppedCommands.front();
+    droppedCommands.pop();
+    if (cmd == CMD_MSG) {
+      const util::Bytes busy = {0x06};  // CTAP2_ERR_CHANNEL_BUSY
+      sendResponse(CMD_MSG, busy);
+    }
   }
   const bool completed = drainRequests(pending, impl_->disconnectCancel,
                                       [this](Request request) {

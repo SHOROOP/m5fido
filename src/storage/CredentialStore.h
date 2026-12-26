@@ -103,6 +103,7 @@ class CredentialStore {
 
  private:
   bool ensureSecret();
+  bool recoverPendingDelete();
   bool persistPinState();
   bool writeCount(uint32_t value);
   std::string legacyCounterKey(util::ByteSpan id) const;

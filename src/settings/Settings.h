@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "../storage/StorageBackend.h"
+#include "../storage/CredentialStore.h"
 
 namespace settings {
 
@@ -23,12 +23,7 @@ constexpr uint8_t rotationFor(Orientation orientation) {
 
 // Only public account metadata reaches the UI. `slot` is the CredentialStore
 // record index used by AccountManager::erase().
-struct AccountEntry {
-  uint32_t slot;
-  std::string rpId;
-  std::string userName;
-  std::string displayName;
-};
+using AccountEntry = storage::CredentialSummary;
 
 class AccountManager {
  public:

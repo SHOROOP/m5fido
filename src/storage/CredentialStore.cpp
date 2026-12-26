@@ -11,6 +11,7 @@ const char kPinStateKey[] = "pin_state";
 // to write the primary key cannot silently restore a more permissive state.
 const char kPinStateMirrorKey[] = "pin_state_mirror";
 const char kRecordPrefix[] = "cred_";
+const char kDeleteRecoveryKey[] = "delete_recovery";
 
 // Device secret and AES-GCM parameters for self-contained credential IDs.
 const uint8_t kIdMarker = 0x01;
@@ -219,7 +220,31 @@ bool CredentialStore::init() {
       pinBlocked_ = true;
     }
   }
-  return true;
+  return recoverPendingDelete();
+}
+
+bool CredentialStore::recoverPendingDelete() {
+  if (!backend_.exists(kDeleteRecoveryKey)) return true;
+  util::Bytes marker;
+  if (!backend_.read(kDeleteRecoveryKey, marker) || marker.empty()) return false;
+  if (marker[0] == 1) {
+    for (uint32_t i = 0; i < kMaxCredentials; ++i) {
+      const std::string key = recordKey(i);
+      if (backend_.exists(key.c_str()) && !backend_.erase(key.c_str())) {
+        return false;
+      }
+    }
+    if (!writeCount(0)) return false;
+  } else if (marker[0] == 2 && marker.size() == 9) {
+    uint32_t last = 0;
+    for (size_t i = 0; i < 4; ++i) last = (last << 8) | marker[5 + i];
+    if (!writeCount(last)) return false;
+    const std::string key = recordKey(last);
+    if (backend_.exists(key.c_str()) && !backend_.erase(key.c_str())) return false;
+  } else {
+    return false;
+  }
+  return backend_.erase(kDeleteRecoveryKey);
 }
 
 bool CredentialStore::ensureSecret() {
@@ -490,6 +515,13 @@ bool CredentialStore::eraseCredential(uint32_t slot) {
   // Move the last record into the freed slot before erasing anything: a failed
   // write must leave every record intact and the old count untouched.
   const uint32_t last = total - 1;
+  util::Bytes marker(9, 0);
+  marker[0] = 2;
+  for (size_t i = 0; i < 4; ++i) {
+    marker[1 + i] = static_cast<uint8_t>((slot >> (24 - 8 * i)) & 0xFF);
+    marker[5 + i] = static_cast<uint8_t>((last >> (24 - 8 * i)) & 0xFF);
+  }
+  if (!backend_.write(kDeleteRecoveryKey, spanOf(marker))) return false;
   if (slot != last) {
     CredentialRecord moved;
     if (!readRecord(last, moved) || !writeRecord(slot, moved)) {
@@ -503,10 +535,13 @@ bool CredentialStore::eraseCredential(uint32_t slot) {
   if (!writeCount(last)) {
     return false;
   }
-  return backend_.erase(recordKey(last).c_str());
+  if (!backend_.erase(recordKey(last).c_str())) return false;
+  return backend_.erase(kDeleteRecoveryKey);
 }
 
 bool CredentialStore::eraseCredentials() {
+  const uint8_t marker = 1;
+  if (!backend_.write(kDeleteRecoveryKey, spanOf(&marker, 1))) return false;
   bool ok = true;
   for (uint32_t i = 0; i < kMaxCredentials; ++i) {
     const std::string key = recordKey(i);
@@ -521,6 +556,7 @@ bool CredentialStore::eraseCredentials() {
   if (!writeCount(0)) {
     ok = false;
   }
+  if (ok && !backend_.erase(kDeleteRecoveryKey)) ok = false;
   return ok;
 }
 

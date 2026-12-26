@@ -9,16 +9,7 @@ CredentialAccountManager::CredentialAccountManager(
     : store_(store) {}
 
 bool CredentialAccountManager::list(std::vector<AccountEntry>& out) {
-  out.clear();
-  std::vector<storage::CredentialSummary> summaries;
-  if (!store_.listCredentials(summaries)) {
-    return false;
-  }
-  for (const storage::CredentialSummary& summary : summaries) {
-    out.push_back(AccountEntry{summary.slot, summary.rpId, summary.userName,
-                               summary.displayName});
-  }
-  return true;
+  return store_.listCredentials(out);
 }
 
 bool CredentialAccountManager::erase(uint32_t slot) {

@@ -1,6 +1,8 @@
 .worktrees/
 .pio/
+.platformio/
 .vscode/
 .DS_Store
+__pycache__/
 .superpowers/
 firmware-dumps/

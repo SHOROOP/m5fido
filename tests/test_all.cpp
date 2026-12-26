@@ -11,6 +11,7 @@
 #include <queue>
 #include <string>
 #include <type_traits>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -7016,6 +7017,21 @@ void test_statusformat_footer_update_starts_at_card_bottom(void) {
   TEST_ASSERT_EQUAL_INT(240, portrait.y + portrait.height);
 }
 
+void test_cancel_flag_survives_concurrent_ble_callbacks(void) {
+  util::CancelFlag flag;
+  std::thread producer([&flag] {
+    for (int i = 0; i < 10000; ++i) flag.request();
+  });
+  std::thread consumer([&flag] {
+    for (int i = 0; i < 10000; ++i) flag.consume();
+  });
+  producer.join();
+  consumer.join();
+  flag.request();
+  TEST_ASSERT_TRUE(flag.consume());
+  TEST_ASSERT_FALSE(flag.pending());
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_harness_alive);
@@ -7217,5 +7233,6 @@ int main(int, char **) {
   RUN_TEST(test_fidoble_queue_full_boundary);
   RUN_TEST(test_fidoble_queue_stops_on_disconnect);
   RUN_TEST(test_fidoble_queued_payloads_are_wiped);
+  RUN_TEST(test_cancel_flag_survives_concurrent_ble_callbacks);
   return UNITY_END();
 }
