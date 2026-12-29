@@ -1191,6 +1191,37 @@ void test_credentialstore_list_and_erase_compacts(void) {
   TEST_ASSERT_TRUE(store.loadByCredentialId(spanOf(idC), loaded));
 }
 
+void test_credentialstore_delete_recovery_replays_before_move(void) {
+  crypto::FakeCrypto fake;
+  storage::MemoryStorageBackend backend;
+  storage::CredentialStore store(fake, backend);
+  TEST_ASSERT_TRUE(store.init());
+  const util::Bytes keyA = patternedBytes(32, 44, 1);
+  const util::Bytes keyB = patternedBytes(32, 44, 2);
+  const util::Bytes idA = store.makeCredentialId(spanOf(keyA));
+  const util::Bytes idB = store.makeCredentialId(spanOf(keyB));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyA, idA, "a.example", "alice")));
+  TEST_ASSERT_TRUE(store.save(sampleCredential(keyB, idB, "b.example", "bob")));
+
+  // Simulate power loss after the recovery marker was written, before the
+  // last record was copied into the deleted slot.
+  util::Bytes marker(10, 0);
+  marker[0] = 2;
+  marker[1] = 0;
+  marker[9] = 1;
+  TEST_ASSERT_TRUE(backend.write("delete_recovery", spanOf(marker)));
+
+  storage::CredentialStore reopened(fake, backend);
+  TEST_ASSERT_TRUE(reopened.init());
+  storage::CredentialRecord loaded;
+  TEST_ASSERT_TRUE(reopened.loadByCredentialId(spanOf(idB), loaded));
+  TEST_ASSERT_FALSE(reopened.loadByCredentialId(spanOf(idA), loaded));
+  uint32_t count = 0;
+  TEST_ASSERT_TRUE(reopened.count(count));
+  TEST_ASSERT_EQUAL_UINT32(1, count);
+  TEST_ASSERT_FALSE(backend.exists("delete_recovery"));
+}
+
 class MissingKeyReadFailureBackend : public storage::MemoryStorageBackend {
  public:
   bool failCount = false;
@@ -7060,6 +7091,7 @@ int main(int, char **) {
   RUN_TEST(test_credentialstore_private_key_copies_are_wiped);
   RUN_TEST(test_getassertion_key_copies_are_wiped);
   RUN_TEST(test_credentialstore_list_and_erase_compacts);
+  RUN_TEST(test_credentialstore_delete_recovery_replays_before_move);
   RUN_TEST(test_nvs_alias_and_empty_value_rules);
   RUN_TEST(test_store_failed_count_read_does_not_overwrite_credentials);
   RUN_TEST(test_credentialstore_rejects_oversized_count_without_touching_slots);

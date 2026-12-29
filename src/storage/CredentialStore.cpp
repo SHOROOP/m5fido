@@ -235,12 +235,37 @@ bool CredentialStore::recoverPendingDelete() {
       }
     }
     if (!writeCount(0)) return false;
-  } else if (marker[0] == 2 && marker.size() == 9) {
+  } else if (marker[0] == 2 && (marker.size() == 9 || marker.size() == 10)) {
+    const uint8_t phase = marker.size() == 10 ? marker[1] : 0;
+    const size_t base = marker.size() == 10 ? 2 : 1;
+    uint32_t slot = 0;
     uint32_t last = 0;
-    for (size_t i = 0; i < 4; ++i) last = (last << 8) | marker[5 + i];
-    if (!writeCount(last)) return false;
-    const std::string key = recordKey(last);
-    if (backend_.exists(key.c_str()) && !backend_.erase(key.c_str())) return false;
+    for (size_t i = 0; i < 4; ++i) {
+      slot = (slot << 8) | marker[base + i];
+      last = (last << 8) | marker[base + 4 + i];
+    }
+    if (phase == 0) {
+      if (slot != last) {
+        CredentialRecord moved;
+        if (!readRecord(last, moved) || !writeRecord(slot, moved)) {
+          util::secureClear(moved.privateKey);
+          return false;
+        }
+        util::secureClear(moved.privateKey);
+      }
+      marker.resize(10);
+      marker[1] = 1;
+      if (!backend_.write(kDeleteRecoveryKey, spanOf(marker))) return false;
+    }
+    if (marker[1] == 1) {
+      if (!writeCount(last)) return false;
+      marker[1] = 2;
+      if (!backend_.write(kDeleteRecoveryKey, spanOf(marker))) return false;
+    }
+    if (marker[1] == 2) {
+      const std::string key = recordKey(last);
+      if (backend_.exists(key.c_str()) && !backend_.erase(key.c_str())) return false;
+    }
   } else {
     return false;
   }
@@ -437,6 +462,7 @@ CredentialStore::RecordLookup CredentialStore::lookupByCredentialId(
   if (!count(total)) {
     return RecordLookup::ReadFailed;
   }
+  bool readFailed = false;
   for (uint32_t i = 0; i < total; ++i) {
     const std::string key = recordKey(i);
     if (!backend_.exists(key.c_str())) {
@@ -445,7 +471,8 @@ CredentialStore::RecordLookup CredentialStore::lookupByCredentialId(
     CredentialRecord candidate;
     util::SecureClearGuard clearCandidate(candidate.privateKey);
     if (!readRecord(i, candidate)) {
-      return RecordLookup::ReadFailed;
+      readFailed = true;
+      continue;
     }
     if (candidate.credentialId != target) {
       continue;
@@ -453,7 +480,7 @@ CredentialStore::RecordLookup CredentialStore::lookupByCredentialId(
     record = candidate;
     return RecordLookup::Found;
   }
-  return RecordLookup::NotFound;
+  return readFailed ? RecordLookup::ReadFailed : RecordLookup::NotFound;
 }
 
 bool CredentialStore::loadByCredentialId(util::ByteSpan id,
@@ -477,6 +504,25 @@ bool CredentialStore::findByRpId(const std::string& rpId,
     if (readRecord(i, candidate) && candidate.rpId == rpId) {
       records.push_back(candidate);
     }
+  }
+  return true;
+}
+
+bool CredentialStore::loadRecords(std::vector<CredentialRecord>& records,
+                                  bool& readFailed) {
+  records.clear();
+  readFailed = false;
+  if (!ensureSecret()) return false;
+  uint32_t total = 0;
+  if (!count(total)) return false;
+  for (uint32_t i = 0; i < total; ++i) {
+    CredentialRecord record;
+    if (!readRecord(i, record)) {
+      readFailed = true;
+      continue;
+    }
+    records.push_back(record);
+    util::secureClear(record.privateKey);
   }
   return true;
 }
@@ -515,11 +561,11 @@ bool CredentialStore::eraseCredential(uint32_t slot) {
   // Move the last record into the freed slot before erasing anything: a failed
   // write must leave every record intact and the old count untouched.
   const uint32_t last = total - 1;
-  util::Bytes marker(9, 0);
+  util::Bytes marker(10, 0);
   marker[0] = 2;
   for (size_t i = 0; i < 4; ++i) {
-    marker[1 + i] = static_cast<uint8_t>((slot >> (24 - 8 * i)) & 0xFF);
-    marker[5 + i] = static_cast<uint8_t>((last >> (24 - 8 * i)) & 0xFF);
+    marker[2 + i] = static_cast<uint8_t>((slot >> (24 - 8 * i)) & 0xFF);
+    marker[6 + i] = static_cast<uint8_t>((last >> (24 - 8 * i)) & 0xFF);
   }
   if (!backend_.write(kDeleteRecoveryKey, spanOf(marker))) return false;
   if (slot != last) {
@@ -530,11 +576,15 @@ bool CredentialStore::eraseCredential(uint32_t slot) {
     }
     util::secureClear(moved.privateKey);
   }
+  marker[1] = 1;
+  if (!backend_.write(kDeleteRecoveryKey, spanOf(marker))) return false;
   // shortcut: a count-write failure after the move leaves the old slot visible
   // as a duplicate; upgrade with a staging slot only if atomic count+move is required.
   if (!writeCount(last)) {
     return false;
   }
+  marker[1] = 2;
+  if (!backend_.write(kDeleteRecoveryKey, spanOf(marker))) return false;
   if (!backend_.erase(recordKey(last).c_str())) return false;
   return backend_.erase(kDeleteRecoveryKey);
 }

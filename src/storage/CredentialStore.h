@@ -68,6 +68,7 @@ class CredentialStore {
   bool loadByCredentialId(util::ByteSpan id, CredentialRecord& record);
   bool findByRpId(const std::string& rpId,
                   std::vector<CredentialRecord>& records);
+  bool loadRecords(std::vector<CredentialRecord>& records, bool& readFailed);
 
   // On-device account management. Both erase operations touch only record
   // keys and the record count; PIN state and the device secret survive.
