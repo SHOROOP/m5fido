@@ -90,6 +90,17 @@ ctap::Status Authenticator::getAssertion(
     // IDs minted for a different RP are silently ignored. Credentials may be
     // resident (a stored record supplies user info and signCount) or entirely
     // self-contained (only the RP-bound ID carries the private key).
+    std::vector<storage::CredentialRecord> storedRecords;
+    bool storedReadFailed = false;
+    if (!store_.loadRecords(storedRecords, storedReadFailed)) {
+      return ctap::Status::NOT_ALLOWED;
+    }
+    const auto clearStoredRecords = [&storedRecords]() {
+      for (storage::CredentialRecord& stored : storedRecords) {
+        util::secureClear(stored.privateKey);
+      }
+      storedRecords.clear();
+    };
     for (size_t i = 0; i < request.allowList.size(); ++i) {
       const util::Bytes& id = request.allowList[i];
       util::Bytes privateKey;
@@ -120,30 +131,35 @@ ctap::Status Authenticator::getAssertion(
       candidate.credentialId = id;
       candidate.privateKey = privateKey;
 
-      storage::CredentialRecord record;
-      util::SecureClearGuard clearRecord(record.privateKey);
-      const storage::CredentialStore::RecordLookup lookup =
-          store_.lookupByCredentialId(assertionSpanOf(id), record);
-      if (lookup == storage::CredentialStore::RecordLookup::ReadFailed) {
-        clearPendingAssertions();
-        return ctap::Status::NOT_ALLOWED;
+      const storage::CredentialRecord* record = nullptr;
+      for (const storage::CredentialRecord& stored : storedRecords) {
+        if (stored.credentialId == id) {
+          record = &stored;
+          break;
+        }
       }
-      if (lookup == storage::CredentialStore::RecordLookup::Found &&
-          record.rpId == request.rpId && record.privateKey.size() == 32) {
-        candidate.privateKey = record.privateKey;
-        candidate.userId = record.userId;
-        candidate.userName = record.userName;
-        candidate.userDisplayName = record.userDisplayName;
-        candidate.signCount = record.signCount;
-        candidate.discoverable = record.discoverable;
+      if (record != nullptr && record->rpId == request.rpId &&
+          record->privateKey.size() == 32) {
+        candidate.privateKey = record->privateKey;
+        candidate.userId = record->userId;
+        candidate.userName = record->userName;
+        candidate.userDisplayName = record->userDisplayName;
+        candidate.signCount = record->signCount;
+        candidate.discoverable = record->discoverable;
         candidate.persisted = true;
+      } else if (record == nullptr && storedReadFailed) {
+        clearPendingAssertions();
+        clearStoredRecords();
+        return ctap::Status::NOT_ALLOWED;
       } else if (!store_.loadLegacySignCount(assertionSpanOf(id),
                                              candidate.signCount)) {
         clearPendingAssertions();
+        clearStoredRecords();
         return ctap::Status::NOT_ALLOWED;
       }
       pendingAssertions_.push_back(candidate);
     }
+    clearStoredRecords();
     if (pendingAssertions_.empty()) {
       return ctap::Status::INVALID_CREDENTIAL;
     }
@@ -423,6 +439,7 @@ ctap::Status Authenticator::issuePendingAssertion(size_t index,
       if (candidate.persisted) {
         if (!store_.updateSignCount(assertionSpanOf(candidate.credentialId),
                                     nextCount)) {
+          status = ctap::Status::NOT_ALLOWED;
           break;
         }
       } else if (!store_.updateLegacySignCount(
