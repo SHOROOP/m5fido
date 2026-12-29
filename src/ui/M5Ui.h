@@ -108,6 +108,7 @@ class M5Ui final : public Ui {
   uint32_t lastChrome_ = 0;
   bool ready_;
   bool settingsHoldBlocked_ = false;
+  bool settingsLoopActive_ = false;
   settings::SettingsStore* settings_ = nullptr;
   settings::SettingsMenu menu_;
   settings::Orientation appliedOrientation_ = settings::kDefaultOrientation;

@@ -221,6 +221,7 @@ void M5Ui::poll() {
 }
 
 void M5Ui::runSettings() {
+  settingsLoopActive_ = true;
   const auto viewChanged = [](const settings::MenuView& a,
                               const settings::MenuView& b) {
     return a.title != b.title || a.items != b.items ||
@@ -280,6 +281,7 @@ void M5Ui::runSettings() {
     delay(kPollDelayMs);
   }
   menu_.close();
+  settingsLoopActive_ = false;
   if (screen_ == Screen::Menu) {
     showIdle();
   }
@@ -552,6 +554,11 @@ void M5Ui::showIdle() {
     return;
   }
   resetPromptCue();
+  if (settingsLoopActive_ && menu_.active()) {
+    screen_ = Screen::Menu;
+    redraw();
+    return;
+  }
   menu_.close();
   screen_ = Screen::Idle;
   lines_ = ui::idleBodyLines();
