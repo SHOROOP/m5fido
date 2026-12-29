@@ -114,7 +114,7 @@ it destroys the device secret, PIN state, credentials and BLE bonds.
 
 ## Testing
 
-Native tests do not need a board (191 test cases, including
+Native tests do not need a board (201 test cases, including
 `test_dispatch_selection`). On Windows, add MinGW-w64 to `PATH` first:
 
 ```powershell
@@ -176,9 +176,10 @@ checks passed.
 Registration and authentication were verified on real hardware with
 Windows/Chrome on `webauthn.me` and `webauthn.io`, including BLE pairing
 with the on-screen PIN (one-time legacy bond removal, wrong-PIN rejection
-and re-pairing). The on-device self-test has not been exercised on
-hardware; buildability and `python -m py_compile tools/ctap_probe.py`
-were verified.
+and re-pairing). The normal firmware was flashed and checked on an
+M5StickC Plus 2 over COM5. The separate `FIDO_SELFTEST` image still needs
+to be exercised on hardware; buildability and
+`python -m py_compile tools/ctap_probe.py` were verified.
 
 ## Project structure
 
