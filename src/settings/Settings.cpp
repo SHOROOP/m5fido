@@ -313,6 +313,13 @@ void SettingsMenu::activate() {
     case State::ConfirmOne: {
       const bool erased = accounts_ != nullptr && accounts_->erase(confirmSlot_);
       accountsFresh_ = refreshAccounts();
+      if (erased && !accountsFresh_) {
+        entries_.clear();
+        cursor_ = 0;
+        setNotice("Refresh failed");
+        state_ = State::Accounts;
+        return;
+      }
       state_ = State::Accounts;
       if (cursor_ >= itemCount() && cursor_ > 0) {
         --cursor_;
@@ -328,6 +335,13 @@ void SettingsMenu::activate() {
       }
       const bool erased = accounts_ != nullptr && accounts_->eraseAll();
       accountsFresh_ = refreshAccounts();
+      if (erased && !accountsFresh_) {
+        entries_.clear();
+        cursor_ = 0;
+        setNotice("Refresh failed");
+        state_ = State::Accounts;
+        return;
+      }
       state_ = State::Accounts;
       cursor_ = 0;
       setNotice(erased ? "Deleted" : "Delete failed");
